@@ -3,7 +3,7 @@ const express = require('express');
 const router = express.Router();
 const { supabase } = require('../config/database');
 const {
-  hasBackOfficeAccess, authorizeTicketSearch, defaultTicketDates, ticketPermissions, ticketMatchesSearch, roleCode
+  hasBackOfficeAccess, canUpdateSales, authorizeTicketSearch, defaultTicketDates, ticketPermissions, ticketMatchesSearch, roleCode
 } = require('../utils/ticket-access');
 const {
   requireTicketeraAccess,
@@ -584,9 +584,9 @@ router.patch('/actualizarEstadoTicketera', requireTicketeraCase('ONBOARDING'), a
 });
 
 router.patch('/actualizarEstadoTicketeraVentas', requireTicketeraCase('VENTAS'), async (req, res) => {
-  if (!hasBackOfficeAccess(req.user)) {
+  if (!canUpdateSales(req.user)) {
     return res.status(403).json({
-      error: 'Solo los perfiles de Back Office o Desarrollo pueden actualizar tickets de Ventas.'
+      error: 'Solo los perfiles de Líder, Back Office o Desarrollo pueden actualizar tickets de Ventas.'
     });
   }
 

@@ -83,11 +83,15 @@ function hasBackOfficeAccess(user) {
   return ticketPermissions(user).update;
 }
 
+function canUpdateSales(user) {
+  return hasBackOfficeAccess(user) || ticketRange(user) === 2;
+}
+
 function canUseTicketing(user) {
   return ticketRange(user) !== null;
 }
 
 module.exports = {
-  canUseTicketing, hasBackOfficeAccess, isBackOffice, roleCode,
+  canUseTicketing, hasBackOfficeAccess, canUpdateSales, isBackOffice, roleCode,
   ticketRange, ticketPermissions, authorizeTicketSearch, defaultTicketDates, ticketMatchesSearch
 };

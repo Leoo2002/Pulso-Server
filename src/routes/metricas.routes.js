@@ -118,6 +118,104 @@ function registrarConsultaKpi(ruta, rpc, nombre, validarRespuesta, extras = {}, 
 }
 
 const respuestaPorLider = data => !!data.general && Array.isArray(data.por_lider);
+const serviciosTmo = new Set(['SOPORTE', 'VENTAS', 'ONBOARDING', 'RETENCION', 'DEGRA']);
+const camposTmo = ['cantidad_registros', 'atendidas', 'salientes', 'acd_segundos',
+  'hold_segundos', 'acw_segundos', 'tiempo_total_segundos', 'tmo_segundos', 'tmo_minutos'];
+const esObjeto = valor => !!valor && typeof valor === 'object' && !Array.isArray(valor);
+const numeroFinito = valor => typeof valor === 'number' && Number.isFinite(valor);
+const agregadoTmoValido = valor => esObjeto(valor) && camposTmo.every(campo => numeroFinito(valor[campo]));
+const agenteTmoValido = (agente, conDiarios = false) => esObjeto(agente)
+  && agregadoTmoValido(agente)
+  && (agente.empleado_id === null || (Number.isInteger(agente.empleado_id) && agente.empleado_id > 0))
+  && (agente.legajo === null || typeof agente.legajo === 'string')
+  && typeof agente.agente === 'string'
+  && (!conDiarios || (typeof agente.jefe === 'string' && Array.isArray(agente.datos_diarios)
+    && agente.datos_diarios.every(dia => esObjeto(dia) && typeof dia.fecha === 'string'
+      && agregadoTmoValido(dia))));
+const respuestaTmoValida = (data, servicio) => esObjeto(data)
+  && data.fuente === 'metricas_telecom.tmo'
+  && data.servicio === servicio
+  && typeof data.fecha_desde === 'string' && typeof data.fecha_hasta === 'string'
+  && agregadoTmoValido(data.general) && numeroFinito(data.general.talk_saliente_segundos)
+  && Array.isArray(data.por_filtro_pliego) && data.por_filtro_pliego.every(agregadoTmoValido)
+  && Array.isArray(data.por_agente) && data.por_agente.every(agente => agenteTmoValido(agente))
+  && Array.isArray(data.por_lider) && data.por_lider.every(lider => esObjeto(lider)
+    && typeof lider.lider === 'string' && Number.isInteger(lider.cantidad_agentes)
+    && agregadoTmoValido(lider) && Array.isArray(lider.agentes)
+    && lider.agentes.every(agente => agenteTmoValido(agente, true)));
+
+router.post('/kpis/tmo', async (req, res) => {
+  if (!contextoKpi(req.user)) {
+    return res.status(req.user ? 403 : 401).json({ error: 'La sesion no permite consultar KPIs.' });
+  }
+  const filtros = req.body;
+  const campos = ['servicio', 'fecha_desde', 'fecha_hasta', 'filtro_empleado_id', 'filtro_legajo', 'filtro_lider'];
+  const fechaValida = valor => typeof valor === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(valor)
+    && !Number.isNaN(Date.parse(valor)) && new Date(valor).toISOString().slice(0, 10) === valor;
+  if (!esObjeto(filtros) || Object.keys(filtros).some(campo => !campos.includes(campo))
+    || typeof filtros.servicio !== 'string' || !serviciosTmo.has(filtros.servicio.trim().toUpperCase())
+    || !fechaValida(filtros.fecha_desde) || !fechaValida(filtros.fecha_hasta)
+    || filtros.fecha_hasta < filtros.fecha_desde
+    || ['filtro_legajo', 'filtro_lider'].some(campo =>
+      filtros[campo] != null && (typeof filtros[campo] !== 'string' || filtros[campo].length > 250))
+    || (filtros.filtro_empleado_id != null && (!Number.isInteger(filtros.filtro_empleado_id)
+      || filtros.filtro_empleado_id < 1 || filtros.filtro_empleado_id > 2147483647))
+    || (filtros.filtro_empleado_id != null && filtros.filtro_legajo?.trim())) {
+    return res.status(400).json({ error: 'Los filtros de TMO no son validos.' });
+  }
+
+  const servicio = filtros.servicio.trim().toUpperCase();
+  const parametros = {
+    filtro_servicio: servicio,
+    fecha_desde: filtros.fecha_desde,
+    fecha_hasta: filtros.fecha_hasta,
+    filtro_empleado_id: filtros.filtro_empleado_id ?? null,
+    filtro_legajo: filtros.filtro_legajo?.trim() || null,
+    filtro_lider: filtros.filtro_lider?.trim() || null
+  };
+  const controlador = new AbortController();
+  const limite = setTimeout(() => {
+    console.error('Tiempo de espera agotado en consultar_tmo (30 segundos).');
+    controlador.abort();
+    if (!res.destroyed) {
+      res.status(504).json({ error: 'La consulta de TMO demoró más de 30 segundos. Reintentá; si se repite, contactá al equipo de soporte.' });
+    }
+  }, 30000);
+  const cancelar = () => {
+    if (!res.writableEnded) {
+      clearTimeout(limite);
+      controlador.abort();
+    }
+  };
+  res.once('close', cancelar);
+  try {
+    const { data, error } = await supabase.rpc('consultar_tmo', parametros).abortSignal(controlador.signal);
+    if (controlador.signal.aborted) return;
+    if (error) {
+      console.error('Error en consultar_tmo:', error);
+      if (error.code === 'PGRST202') {
+        return res.status(503).json({ error: 'Falta la función necesaria para consultar TMO. Contactá al equipo de soporte.' });
+      }
+      return res.status(error.code === 'P0001' ? 400 : 500).json({
+        error: error.code === 'P0001' ? error.message : 'No se pudo consultar TMO.'
+      });
+    }
+    if (!respuestaTmoValida(data, servicio) || data.fecha_desde !== filtros.fecha_desde
+      || data.fecha_hasta !== filtros.fecha_hasta) {
+      console.error('Respuesta invalida de consultar_tmo.');
+      return res.status(502).json({ error: 'TMO devolvio un formato inesperado.' });
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json(data);
+  } catch (error) {
+    if (controlador.signal.aborted) return;
+    console.error('Error inesperado al consultar TMO:', error);
+    return res.status(500).json({ error: 'No se pudo consultar TMO.' });
+  } finally {
+    clearTimeout(limite);
+    res.removeListener('close', cancelar);
+  }
+});
 
 registrarConsultaKpi('/kpis/productividad', 'consultar_cxh', 'productividad',
   (data, servicio) => respuestaPorLider(data) && ['diaria', 'mensual'].includes(data.fuente) && data.servicio === servicio);

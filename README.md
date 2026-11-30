@@ -1,5 +1,15 @@
 # Server
 
+## Edicion de tickets de Ventas
+
+Los usuarios con rango Lider (2) y la herramienta de Ventas en su sesion pueden
+actualizar estado, observacion y numero de IT de casos de Ventas. La API sigue
+validando la herramienta y la ticketera de cada caso; el permiso no se extiende
+a ONBO o Degra. Back Office y Desarrollo conservan sus permisos anteriores.
+No requiere cambios en la base. Desplegar servidor y frontend y volver a
+iniciar sesion si se cambiaron rango o herramientas, ya que el JWT conserva
+las asignaciones hasta su vencimiento.
+
 ## Consultas de KPIs
 
 `POST /api/kpis/productividad` y `POST /api/kpis/nps` comparten validacion
@@ -236,6 +246,13 @@ sin habilitar edicion. Para los demas rangos, el listado sin busqueda y sin
 fechas explicitas se limita al ultimo mes calendario movil; buscar, Mis casos
 y los filtros de fechas explicitos conservan su alcance. Los contadores del
 inicio siguen siendo globales dentro de ONBOARDING, tambien para agentes.
+
+En `/api/obtenerTickets`, `types` y `statuses` aceptan valores separados por
+comas, y `motivoPrincipal` y `submotivo` filtran la clasificación propia de
+cada ticketera. En ONBOARDING el motivo de ITracker se consulta en su detalle;
+ITracker no tiene submotivo. `requiereContacto` y `contacto` solo aplican a
+DEGRA. Estos filtros no amplían los permisos ni reemplazan la búsqueda concreta
+o `scope=mine` exigidos a agentes.
 
 El control cubre validar-acceso de la vista, listado/creacion por ticketera,
 rutas legacy `/tickets`, resumen, analitica/detalle/exportacion ONBOARDING,

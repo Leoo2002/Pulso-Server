@@ -384,6 +384,35 @@ test('saves the Degra IT number through the state RPC', async () => {
   });
 });
 
+test('filters ONBOARDING and VENTAS classifications and multiple statuses in the permitted scope', async () => {
+  for (const [service, id, name] of [['ONBOARDING', 3, 'TICKETERA_ONBOARDING'], ['VENTAS', 2, 'TICKETERA_VENTAS']]) {
+    tools = [{ id_herramienta: id === 3 ? 10 : 11, nombre: name }];
+    const detailKey = id === 3 ? 'ticket' : 'ventas';
+    listResult = [
+      { id: 1, tipo_ticketera: id, tipo_reg: 'TICKET', email: 'real@example.com', estado_actual: id === 3 ? 'En gestión' : 'Reportado', [detailKey]: { motivo: 'A', submotivo: 'X' } },
+      { id: 2, tipo_ticketera: id, tipo_reg: 'TICKET', email: 'real@example.com', estado_actual: id === 3 ? 'Resuelto' : 'Cerrado OK', [detailKey]: { motivo: 'A', submotivo: 'X' } },
+      { id: 3, tipo_ticketera: id, tipo_reg: 'TICKET', email: 'real@example.com', estado_actual: id === 3 ? 'Resuelto' : 'Cerrado OK', [detailKey]: { motivo: 'A', submotivo: 'Y' } },
+      { id: 4, tipo_ticketera: id, tipo_reg: 'TICKET', email: 'other@example.com', estado_actual: id === 3 ? 'Resuelto' : 'Cerrado OK', [detailKey]: { motivo: 'A', submotivo: 'X' } },
+      { id: 5, tipo_ticketera: id, tipo_reg: 'TICKET', email: 'real@example.com', estado_actual: id === 3 ? 'Resuelto' : 'Cerrado OK', [detailKey]: null }
+    ];
+    if (id === 3) listResult.push({ id: 6, tipo_ticketera: 3, tipo_reg: 'ITRACKER', email: 'real@example.com', estado_actual: 'Resuelto', it: { motivo: 'Smarthome' } });
+    const query = new URLSearchParams({ servicio: service, scope: 'mine', types: 'ticket',
+      statuses: id === 3 ? 'en_curso,resuelto' : 'reportado,cerrado ok', motivoPrincipal: 'A', submotivo: 'X' });
+    const response = await request(`/obtenerTickets?${query}`, { range: 0 });
+    assert.equal(response.status, 200);
+    assert.deepEqual((await response.json()).map((item) => item.id), [1, 2]);
+    if (id === 3) {
+      const itQuery = new URLSearchParams({ servicio: service, scope: 'mine', types: 'itracker', motivoPrincipal: 'Smarthome' });
+      const itResponse = await request(`/obtenerTickets?${itQuery}`, { range: 0 });
+      assert.deepEqual((await itResponse.json()).map((item) => item.id), [6]);
+    }
+    for (const invalid of ['contacto=Rellamar', 'requiereContacto=true', 'statuses=invalido', 'types=ticket,invalido']) {
+      const bad = await request(`/obtenerTickets?servicio=${service}&scope=mine&${invalid}`, { range: 0 });
+      assert.equal(bad.status, 400);
+    }
+  }
+});
+
 test('combines Degra multiselect and classification filters before returning results', async () => {
   tools = [{ id_herramienta: 12, nombre: 'TICKETERA_ABONO_DEGRA' }];
   const makeCase = (id, tipo_reg, estado_actual, requiere_contacto, motivo_principal, submotivo) => ({
@@ -622,6 +651,7 @@ test('exposes server action permissions and profile from the verified JWT for ev
     assert.deepEqual(policy.perfil.segmentos, [{ segmento: 'VENTAS MOVIL' }]);
     assert.equal(policy.permisos.list, range !== 0);
     assert.equal(policy.permisos.update, [1, 5].includes(range));
+    assert.equal(policy.permisos.updateSales, [1, 2, 5].includes(range));
     assert.equal(policy.permisos.createAlert, range !== 0);
     assert.equal(policy.permisos.deleteAlert, range !== 0);
     assert.equal(policy.permisos.metrics, range !== 0);
@@ -629,6 +659,45 @@ test('exposes server action permissions and profile from the verified JWT for ev
     assert.equal(policy.herramientas.length, 1);
   }
   assert.equal(calls.length, 0);
+});
+
+test('allows leaders to update only authorized Ventas cases', async () => {
+  tools = [
+    { id_herramienta: 10, nombre: 'TICKETERA_ONBOARDING' },
+    { id_herramienta: 11, nombre: 'TICKETERA_VENTAS' },
+    { id_herramienta: 12, nombre: 'TICKETERA_ABONO_DEGRA' }
+  ];
+  const leader = { range: 2, role: 'Perfil' };
+  const policy = await (await request('/ticketera/permisos', leader)).json();
+  assert.equal(policy.permisos.update, false);
+  assert.equal(policy.permisos.updateSales, true);
+  caseType = 2;
+  for (const body of [
+    { caso_id: 23, estado: 'Cerrado OK', observacion: 'Seguimiento' },
+    { caso_id: 23, estado: 'Cerrado OK', observacion: 'Seguimiento', numero_it: 'IT-1' }
+  ]) {
+    calls = [];
+    const response = await request('/actualizarEstadoTicketeraVentas', { ...leader, method: 'PATCH', body });
+    assert.equal(response.status, 200);
+    assert.equal(calls[0].name, body.numero_it ? 'actualizar_estado_ticketera' : 'actualizar_ticket_ventas');
+  }
+  caseType = 3;
+  assert.equal((await request('/actualizarEstadoTicketeraVentas', {
+    ...leader, method: 'PATCH', body: { caso_id: 23, estado: 'Cerrado OK' }
+  })).status, 403);
+  assert.equal((await request('/actualizarEstadoTicketera', {
+    ...leader, method: 'PATCH', body: { caso_id: 23, estado: 'Resuelto', observacion: 'Seguimiento' }
+  })).status, 403);
+  assert.equal((await request('/actualizarEstadoTicketeraDegra', {
+    ...leader, method: 'PATCH', body: { caso_id: 23, estado: 'Resuelto', observacion: 'Seguimiento' }
+  })).status, 403);
+  tools = [{ id_herramienta: 10, nombre: 'TICKETERA_ONBOARDING' }];
+  const otherPolicy = await (await request('/ticketera/permisos', leader)).json();
+  assert.equal(otherPolicy.permisos.updateSales, false);
+  caseType = 2;
+  assert.equal((await request('/actualizarEstadoTicketeraVentas', {
+    ...leader, method: 'PATCH', body: { caso_id: 23, estado: 'Cerrado OK' }
+  })).status, 403);
 });
 
 test('agents cannot list with default, general filters, wildcard or All on any listing route', async () => {
@@ -668,7 +737,7 @@ test('leader and superior default listings are scoped to one month and the selec
   }
 });
 
-test('only BO and Development can mutate ticket state even with the legacy testing flag', async () => {
+test('other roles cannot mutate ticket state even with the legacy testing flag', async () => {
   tools = [
     { id_herramienta: 10, nombre: 'TICKETERA_ONBOARDING' },
     { id_herramienta: 11, nombre: 'TICKETERA_VENTAS' },
@@ -679,6 +748,7 @@ test('only BO and Development can mutate ticket state even with the legacy testi
     for (const range of [0, 2, 3, 4]) {
       for (const path of ['/actualizarEstadoTicketera', '/actualizarEstadoTicketeraVentas',
         '/actualizarEstadoTicketeraDegra', '/tickets/00000000-0000-4000-8000-000000000001/state']) {
+        if (range === 2 && path === '/actualizarEstadoTicketeraVentas') continue;
         caseType = path.endsWith('Ventas') ? 2 : 3;
         const response = await request(path, { range, method: 'PATCH',
           body: { caso_id: 23, estado: 'Resuelto', observacion: 'forged' } });

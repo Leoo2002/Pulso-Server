@@ -1,5 +1,5 @@
 const { supabase } = require('../config/database');
-const { ticketRange, ticketPermissions } = require('../utils/ticket-access');
+const { ticketRange, ticketPermissions, canUpdateSales } = require('../utils/ticket-access');
 
 const TICKET_TOOLS = [
   { id_herramienta: 10, nombre: 'TICKETERA_ONBOARDING', ticketera: 'ONBOARDING' },
@@ -64,7 +64,10 @@ function sendTicketeraPolicy(req, res) {
   const user = req.user;
   return res.json({
     herramientas: req.ticketeraAccess.map(({ id_herramienta, nombre }) => ({ id_herramienta, nombre })),
-    permisos: ticketPermissions(user),
+    permisos: {
+      ...ticketPermissions(user),
+      updateSales: hasTicketeraAccess(req, 'VENTAS') && canUpdateSales(user)
+    },
     perfil: {
       email: user.email, rango: ticketRange(user), rol: user.rol,
       usuario: user.usuario ?? null,

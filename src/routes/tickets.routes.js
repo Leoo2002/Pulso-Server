@@ -535,7 +535,7 @@ router.get('/obtenerTickets', async (req, res) => {
   const scope = typeof req.query.scope === 'string' ? req.query.scope.trim().toLowerCase() : 'all';
   const type = typeof req.query.type === 'string' ? req.query.type.trim().toLowerCase() : '';
   const status = typeof req.query.status === 'string' ? req.query.status.trim().toLowerCase() : '';
-  const degraFilterNames = ['types', 'statuses', 'requiereContacto', 'contacto', 'motivoPrincipal', 'submotivo'];
+  const filterNames = ['types', 'statuses', 'requiereContacto', 'contacto', 'motivoPrincipal', 'submotivo'];
   const userCode = typeof req.query.userCode === 'string' ? req.query.userCode.trim().toLowerCase() : '';
   const leader = typeof req.query.lider === 'string' ? req.query.lider.trim() : '';
   const dateFrom = typeof req.query.dateFrom === 'string' ? req.query.dateFrom : '';
@@ -547,9 +547,9 @@ router.get('/obtenerTickets', async (req, res) => {
   if (!hasTicketeraAccess(req, ticketera)) {
     return res.status(403).json({ error: 'No tienes permisos para acceder a esta ticketera.' });
   }
-  if (degraFilterNames.some((name) => req.query[name] !== undefined
-    && (ticketera !== 'DEGRA' || typeof req.query[name] !== 'string'))) {
-    return res.status(400).json({ error: 'Los filtros de Degra no son válidos.' });
+  if (filterNames.some((name) => req.query[name] !== undefined && typeof req.query[name] !== 'string')
+    || (ticketera !== 'DEGRA' && ['requiereContacto', 'contacto'].some((name) => req.query[name] !== undefined))) {
+    return res.status(400).json({ error: 'Los filtros no son válidos para esta ticketera.' });
   }
   const types = req.query.types ? req.query.types.split(',') : [];
   const statuses = req.query.statuses ? req.query.statuses.split(',') : [];
@@ -560,7 +560,7 @@ router.get('/obtenerTickets', async (req, res) => {
   if (types.some((value) => !ALLOWED_TYPES.has(value))
     || !['', 'true', 'false'].includes(requiereContacto)
     || contacto.length > 100 || motivoPrincipal.length > 150 || submotivo.length > 150) {
-    return res.status(400).json({ error: 'Los filtros de Degra no son válidos.' });
+    return res.status(400).json({ error: 'Los filtros no son válidos.' });
   }
   if (search.length > 100) {
     return res.status(400).json({ error: 'La búsqueda no puede superar los 100 caracteres.' });
@@ -667,13 +667,18 @@ router.get('/obtenerTickets', async (req, res) => {
             ? ['true', 'si', 'sí'].includes(contactValue.trim().toLowerCase()) : null;
         if (requiereContacto && contact !== (requiereContacto === 'true')) return false;
         if (contacto && (typeof degra.contacto !== 'string' || degra.contacto.trim() !== contacto)) return false;
-        if (motivoPrincipal && degra.motivo_principal !== motivoPrincipal) return false;
-        if (submotivo && degra.submotivo !== submotivo) return false;
       }
       const rawType = String(ticket.tipo_reg || ticket.type || ticket.tipo || '').trim().toLowerCase();
       const ticketType = rawType === 'it' ? 'itracker' : rawType;
       if (type && ticketType !== type) return false;
       if (types.length && !types.includes(ticketType)) return false;
+      const detail = ticketera === 'DEGRA' ? ticket.degra
+        : ticketera === 'VENTAS' ? ticket.ventas
+          : ticketType === 'itracker' ? ticket.it : ticket.ticket;
+      const classification = detail && typeof detail === 'object' && !Array.isArray(detail) ? detail : {};
+      const motive = ticketera === 'DEGRA' ? classification.motivo_principal : classification.motivo;
+      if (motivoPrincipal && motive !== motivoPrincipal) return false;
+      if (submotivo && classification.submotivo !== submotivo) return false;
       const rawStatus = String(ticket.estado_actual || ticket.estado || ticket.status || '');
       const normalizedStatus = normalizeStatus(rawStatus);
       const statusAliases = {

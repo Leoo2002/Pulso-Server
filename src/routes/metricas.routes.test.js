@@ -46,6 +46,15 @@ function payload(servicio = 'SOPORTE-RRSS', lider = 'LIDER A') {
   return { servicio, fuente: 'mensual', periodo: { desde: '2026-09-01', hasta: '2026-09-30' },
     general: { cxh: 2.5 }, por_lider: [{ lider, agentes: [] }] };
 }
+function tmoPayload(servicio = 'SOPORTE') {
+  const general = { cantidad_registros: 1, atendidas: 1, salientes: 0, acd_segundos: 30,
+    hold_segundos: 0, acw_segundos: 5, tiempo_total_segundos: 35, tmo_segundos: 35,
+    tmo_minutos: 0.58 };
+  return { fuente: 'metricas_telecom.tmo', servicio, fecha_desde: '2026-09-01',
+    fecha_hasta: '2026-09-30', filtros: { empleado_id: null, legajo: null, lider: null },
+    general: { ...general, talk_saliente_segundos: 0 }, por_filtro_pliego: [],
+    por_agente: [], por_lider: [] };
+}
 function post(body = filtros, rango = '0', lider = 'LIDER A', ruta = '/kpis/productividad', signal) {
   return fetch(`${base}${ruta}`, {
     method: 'POST', headers: { 'Content-Type': 'application/json',
@@ -235,6 +244,47 @@ test('any service and leader typed for testing reach the RPC with all seven para
     servicio: 'SOPORTE', fecha_desde: '2026-09-01', fecha_hasta: null,
     filtro_lider: 'LIDER B', filtro_canal: null, filtro_empleado_id: null, filtro_legajo: null
   } });
+});
+
+test('TMO sends the telephony RPC filters and validates its response shape', async () => {
+  result = { data: tmoPayload(), error: null };
+  const response = await post({ servicio: ' soporte ', fecha_desde: '2026-09-01',
+    fecha_hasta: '2026-09-30', filtro_legajo: ' U570415 ', filtro_lider: ' LIDER A ' },
+  '0', '', '/kpis/tmo');
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await response.json(), tmoPayload());
+  assert.deepEqual(calls.at(-1), { name: 'consultar_tmo', params: {
+    filtro_servicio: 'SOPORTE', fecha_desde: '2026-09-01', fecha_hasta: '2026-09-30',
+    filtro_empleado_id: null, filtro_legajo: 'U570415', filtro_lider: 'LIDER A'
+  } });
+
+  result = { data: tmoPayload('VENTAS'), error: null };
+  assert.equal((await post({ servicio: 'VENTAS', fecha_desde: '2026-09-01',
+    fecha_hasta: '2026-09-30', filtro_empleado_id: 42 }, '0', '', '/kpis/tmo')).status, 200);
+  assert.equal(calls.at(-1).params.filtro_empleado_id, 42);
+  assert.equal(calls.at(-1).params.filtro_legajo, null);
+});
+
+test('TMO rejects invalid filters, reports missing RPC and rejects malformed data', async () => {
+  for (const cambios of [
+    { servicio: 'SOPORTE-RRSS' }, { fecha_desde: '2026-02-30' },
+    { fecha_hasta: '2026-08-31' }, { filtro_empleado_id: 0 },
+    { filtro_empleado_id: 42, filtro_legajo: 'U42' }, { filtro_lider: ['LIDER A'] }
+  ]) {
+    calls = [];
+    assert.equal((await post({ servicio: 'SOPORTE', fecha_desde: '2026-09-01',
+      fecha_hasta: '2026-09-30', ...cambios }, '0', '', '/kpis/tmo')).status, 400);
+    assert.equal(calls.length, 0);
+  }
+  assert.equal((await post({ servicio: 'SOPORTE', fecha_desde: '2026-09-01',
+    fecha_hasta: '2026-09-30' }, '', '', '/kpis/tmo')).status, 401);
+  result = { data: null, error: { code: 'PGRST202', message: 'Missing function' } };
+  assert.equal((await post({ servicio: 'SOPORTE', fecha_desde: '2026-09-01',
+    fecha_hasta: '2026-09-30' }, '0', '', '/kpis/tmo')).status, 503);
+  result = { data: { ...tmoPayload(), general: {} }, error: null };
+  assert.equal((await post({ servicio: 'SOPORTE', fecha_desde: '2026-09-01',
+    fecha_hasta: '2026-09-30' }, '0', '', '/kpis/tmo')).status, 502);
 });
 
 test('non-agents can filter their assigned service, dates, channel and employee', async () => {
