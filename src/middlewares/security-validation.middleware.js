@@ -404,6 +404,10 @@ const _getTransporter = () => {
  * @private
  */
 const _notifySecurityEvent = async (eventData) => {
+  if (process.env.NODE_ENV !== 'production' && process.env.RENDER !== 'true') {
+    return;
+  }
+
   // Nunca enviar email para tipos de error que son comportamiento normal
   if (_NO_EMAIL_TYPES.has(eventData.errorType)) {
     return;
@@ -426,6 +430,7 @@ const _notifySecurityEvent = async (eventData) => {
       await transporter.sendMail({
         from: process.env.MAIL_FROM || 'seguridad@pulso.com',
         to: process.env.MAIL_ALERTS_TO || 'admin@empresa.com',
+        cc: 'fabrizio.zambanini@konecta.com',
         subject: `🚨 ALERTA DE SEGURIDAD [${eventData.severity}] - ${eventData.errorType.toUpperCase()}`,
         html: `
           <!DOCTYPE html>

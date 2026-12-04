@@ -63,6 +63,62 @@ function post(body = filtros, rango = '0', lider = 'LIDER A', ruta = '/kpis/prod
   });
 }
 
+test('unified productivity forwards all eleven RPC arguments and preserves the mixed hierarchy', async () => {
+  const data = { periodo: { desde: '2026-09-01', hasta: '2026-09-01' },
+    general: { telefonico: { atendidas: 1 }, digital: { total_casos_gxh: 2 } },
+    subareas: [{ subarea: 'SOPORTE TECNICO', canalidades: [] }] };
+  result = { data, error: null };
+  const respuesta = await post({ ...filtros, servicio: '', fecha_hasta: '2026-09-01',
+    filtro_subarea: ' SOPORTE TECNICO ', filtro_area: ' ATENCION ', filtro_canalidad: '', filtro_jefe: ' JEFE ' },
+  '0', '', '/kpis/productividad/unificada');
+  assert.equal(respuesta.status, 200);
+  assert.equal(respuesta.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await respuesta.json(), { ...data, servicio: '' });
+  assert.deepEqual(calls.at(-1), { name: 'consultar_productividad', params: {
+    servicio: null, fecha_desde: '2026-09-01', fecha_hasta: '2026-09-01',
+    filtro_canal: null, filtro_empleado_id: null, filtro_legajo: null, filtro_lider: null,
+    filtro_subarea: 'SOPORTE TECNICO', filtro_area: 'ATENCION', filtro_canalidad: null, filtro_jefe: 'JEFE'
+  } });
+  assert.equal((await post({ ...filtros, servicio: '', filtro_canalidad: 'DIGITAL' },
+    '0', '', '/kpis/productividad/unificada')).status, 200);
+  assert.equal(calls.at(-1).params.filtro_area, null);
+});
+
+test('unified productivity rejects missing scopes and invalid organization inputs before querying', async () => {
+  for (const body of [{ ...filtros, servicio: '' }, { ...filtros, filtro_subarea: 42 },
+    { ...filtros, filtro_area: 'a'.repeat(251) }, { ...filtros, filtro_agente: 'UNSUPPORTED' },
+    { ...filtros, filtro_empleado_id: 1, filtro_legajo: 'L1' }]) {
+    calls = [];
+    assert.equal((await post(body, '0', '', '/kpis/productividad/unificada')).status, 400);
+    assert.equal(calls.length, 0);
+  }
+  assert.equal((await post(filtros, '', '', '/kpis/productividad/unificada')).status, 401);
+});
+
+test('unified productivity accepts empty branches, surfaces business errors and rejects legacy flat responses', async () => {
+  const data = { periodo: { desde: '2026-09-01', hasta: '2026-09-30' },
+    general: { telefonico: null, digital: null }, subareas: [] };
+  result = { data, error: null };
+  assert.equal((await post(filtros, '0', '', '/kpis/productividad/unificada')).status, 200);
+  result = { data: payload(), error: null };
+  assert.equal((await post(filtros, '0', '', '/kpis/productividad/unificada')).status, 502);
+  result = { data: null, error: { code: 'P0001', message: 'El servicio no pertenece al area o subarea indicada.' } };
+  const respuesta = await post(filtros, '0', '', '/kpis/productividad/unificada');
+  assert.equal(respuesta.status, 400);
+  assert.match((await respuesta.json()).error, /no pertenece/);
+});
+
+test('unified productivity reports database statement timeouts as 504 without retrying', async () => {
+  result = { data: null, error: {
+    code: '57014', details: null, hint: null, message: 'canceling statement due to statement timeout'
+  } };
+  calls = [];
+  const respuesta = await post(filtros, '0', '', '/kpis/productividad/unificada');
+  assert.equal(respuesta.status, 504);
+  assert.match((await respuesta.json()).error, /productividad.*tiempo de espera de la base de datos/);
+  assert.equal(calls.length, 1);
+});
+
 test('NPS uses the same validated filters and returns RPC summaries with service context', async () => {
     const data = { periodo: { desde: '2026-09-01', hasta: '2026-09-30' },
       general: { cantidad_encuestas: 1318, cantidad_calificadas: 1288, nps: 58 }, por_lider: [] };
@@ -77,6 +133,117 @@ test('NPS uses the same validated filters and returns RPC summaries with service
       filtro_lider: null, filtro_canal: 'DIGITAL', filtro_empleado_id: 42, filtro_legajo: null
     } });
   });
+
+test('NPS adapts the hierarchy to the requested service without mixing summaries or teams', async () => {
+  const general = { cantidad_encuestas: 7720, cantidad_calificadas: 7720, nps: 39.9 };
+  const por_lider = [{ lider: 'LIDER A', ...general, agentes: [] }];
+  const periodo = { desde: '2026-09-01', hasta: '2026-09-30' };
+  result = { data: { periodo, general: { cantidad_encuestas: 8000, cantidad_calificadas: 8000, nps: 40 },
+    subareas: [{ subarea: 'SOPORTE TECNICO', canalidades: [{ canalidad: 'DIGITAL', servicios: [
+      { servicio: 'OTRO', general: {}, por_lider: [] },
+      { servicio: 'SOPORTE-RRSS', filtro_pliego_id: 1, area: 'ATENCION', general, por_lider }
+    ] }] }] }, error: null };
+  const response = await post({ ...filtros, servicio: ' soporte-rrss ', filtro_lider: '' }, '0', '', '/kpis/nps');
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await response.json(), { servicio: 'SOPORTE-RRSS', periodo, general, por_lider,
+    dimensiones: { area: 'ATENCION', subarea: 'SOPORTE TECNICO', canalidad: 'DIGITAL' } });
+  assert.equal(calls.at(-1).params.filtro_lider, null);
+});
+
+test('NPS rejects malformed, missing or ambiguous service hierarchies with a visible 502', async () => {
+  const periodo = { desde: '2026-09-01', hasta: '2026-09-30' };
+  const entrada = { servicio: 'SOPORTE-RRSS',
+    general: { cantidad_encuestas: 0, cantidad_calificadas: 0, nps: 0 }, por_lider: [] };
+  for (const subareas of [
+    [null], [{ canalidades: null }], [{ canalidades: [{ servicios: null }] }],
+    [{ canalidades: [{ servicios: [null] }] }],
+    [{ canalidades: [{ servicios: [{ ...entrada, servicio: 'OTRO' }] }] }],
+    [{ subarea: 'SOPORTE', canalidades: [{ canalidad: 'DIGITAL', servicios: [entrada, entrada] }] }],
+    [{ subarea: 'SOPORTE', canalidades: [{ canalidad: 'DIGITAL', servicios: [{ ...entrada, por_lider: null }] }] }]
+  ]) {
+    result = { data: { periodo, subareas }, error: null };
+    const response = await post(filtros, '0', '', '/kpis/nps');
+    assert.equal(response.status, 502);
+    assert.equal((await response.json()).error, 'NPS devolvio un formato inesperado.');
+  }
+});
+
+test('NPS forwards organization filters consistently to summary, texts and survey detail only', async () => {
+  const organizacion = { filtro_area: ' ATENCION ', filtro_subarea: ' SOPORTE ',
+    filtro_canalidad: ' DIGITAL ', filtro_jefe: ' JEFE ' };
+  const periodo = { desde: '2026-09-01', hasta: '2026-09-30' };
+  for (const [ruta, nombre, data] of [
+    ['/kpis/nps', 'consultar_nps', { periodo, general: { cantidad_encuestas: 0, cantidad_calificadas: 0, nps: 0 }, por_lider: [] }],
+    ['/kpis/nps/textos', 'consultar_nps_textos', { periodo, sin_etiqueta: 0, por_nota: [], por_etiqueta: [], palabras: [] }],
+    ['/kpis/nps/detalle', 'consultar_nps_detalle', { periodo, total: 0, pagina: 1, encuestas: [] }]
+  ]) {
+    result = { data, error: null };
+    assert.equal((await post({ ...filtros, ...organizacion }, '0', '', ruta)).status, 200);
+    assert.equal(calls.at(-1).name, nombre);
+    assert.deepEqual(calls.at(-1).params, { servicio: filtros.servicio, fecha_desde: filtros.fecha_desde,
+      fecha_hasta: null, filtro_canal: null, filtro_empleado_id: null, filtro_legajo: null, filtro_lider: null,
+      filtro_area: 'ATENCION', filtro_subarea: 'SOPORTE', filtro_canalidad: 'DIGITAL', filtro_jefe: 'JEFE' });
+    for (const campo of Object.keys(organizacion)) {
+      calls = [];
+      assert.equal((await post({ ...filtros, [campo]: 42 }, '0', '', ruta)).status, 400);
+      assert.equal(calls.length, 0);
+    }
+  }
+  assert.equal((await post({ ...filtros, ...organizacion })).status, 400);
+});
+
+test('NPS returns a real empty hierarchical result when organization filters match no surveys', async () => {
+  const periodo = { desde: '2026-09-01', hasta: '2026-09-30' };
+  const general = { cantidad_encuestas: 0, cantidad_calificadas: 0, promotores: 0, neutros: 0, detractores: 0, nps: 0 };
+  result = { data: { periodo, general, subareas: [] }, error: null };
+  const response = await post({ ...filtros, filtro_jefe: 'OTRO' }, '0', '', '/kpis/nps');
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { periodo, general, por_lider: [], servicio: filtros.servicio });
+  result.data.general = { ...general, cantidad_encuestas: 1 };
+  assert.equal((await post(filtros, '0', '', '/kpis/nps')).status, 502);
+});
+
+test('NPS accepts area or subarea without a service across summaries, texts and survey pages', async () => {
+  const periodo = { desde: '2026-09-01', hasta: '2026-09-30' };
+  const general = { cantidad_encuestas: 6, cantidad_calificadas: 6, nps: 33.3 };
+  const porServicio = { cantidad_encuestas: 3, cantidad_calificadas: 3, nps: 33.3 };
+  const entradas = [
+    { servicio: 'SOPORTE-RRSS', general: porServicio, por_lider: [] },
+    { servicio: 'TECNICA', general: porServicio, por_lider: [] }
+  ];
+  const jerarquia = { periodo, general, subareas: [{ subarea: 'SOPORTE TECNICO', canalidades: [
+    { canalidad: 'DIGITAL', servicios: [entradas[0]] },
+    { canalidad: 'TELEFONICO', servicios: [entradas[1]] }
+  ] }] };
+  for (const scope of [{ filtro_area: 'ATENCION' }, { filtro_subarea: 'SOPORTE TECNICO' }]) {
+    for (const [ruta, data] of [
+      ['/kpis/nps', jerarquia],
+      ['/kpis/nps/textos', { periodo, servicio: null, sin_etiqueta: 0, por_nota: [], por_etiqueta: [], palabras: [] }],
+      ['/kpis/nps/detalle', { periodo, servicio: null, total: 0, pagina: 1, encuestas: [] }]
+    ]) {
+      result = { data, error: null };
+      const response = await post({ ...filtros, servicio: '', ...scope }, '0', '', ruta);
+      assert.equal(response.status, 200);
+      const body = await response.json();
+      assert.equal(body.servicio, '');
+      assert.equal(calls.at(-1).params.servicio, null);
+      assert.equal(calls.at(-1).params[Object.keys(scope)[0]], Object.values(scope)[0]);
+      if (ruta === '/kpis/nps') {
+        assert.deepEqual(body.general, general);
+        assert.deepEqual(body.por_servicio.map(item => item.servicio), ['SOPORTE-RRSS', 'TECNICA']);
+        assert.deepEqual(body.por_servicio.map(item => item.dimensiones.canalidad), ['DIGITAL', 'TELEFONICO']);
+      }
+    }
+  }
+  result = { data: jerarquia, error: null };
+  assert.equal((await post({ fecha_desde: filtros.fecha_desde, filtro_area: 'ATENCION' }, '0', '', '/kpis/nps')).status, 200);
+  for (const ruta of ['/kpis/nps', '/kpis/nps/textos', '/kpis/nps/detalle', '/kpis/productividad']) {
+    calls = [];
+    assert.equal((await post({ ...filtros, servicio: '', filtro_lider: ' ' }, '0', '', ruta)).status, 400);
+    assert.equal(calls.length, 0);
+  }
+});
 
 test('NPS rejects invalid/sessionless requests and exposes failures without success-shaped defaults', async () => {
     for (const [body, rango, status] of [
@@ -109,6 +276,34 @@ test('FCR passes the service under the RPC-specific argument and returns a compa
     filtro_servicio: 'ONBOARDING', fecha_desde: '2026-09-01', fecha_hasta: null,
     filtro_lider: null, filtro_canal: 'DIGITAL', filtro_empleado_id: 42, filtro_legajo: null
   } });
+});
+
+test('FCR forwards organization scopes without requiring a service across all compact endpoints', async () => {
+  const periodo = { desde: '2026-09-01', hasta: '2026-09-30' };
+  const organizacion = { filtro_area: ' ATENCION ', filtro_subarea: ' SOPORTE ',
+    filtro_canalidad: ' DIGITAL ', filtro_jefe: ' JEFE ' };
+  for (const [ruta, nombre, data] of [
+    ['/kpis/fcr', 'consultar_fcr_resumen', { general: { cantidadRegistros: 0, totalInteracciones: 0, totalRecallEfectivo: 0 }, por_lider: [] }],
+    ['/kpis/fcr/tabulaciones', 'consultar_fcr_tabulaciones', { total: 0, sin_etiqueta: 0, categorias: [] }],
+    ['/kpis/fcr/detalle', 'consultar_fcr_detalle', { total: 0, pagina: 1, registros: [] }]
+  ]) {
+    result = { data: { ...data, periodo, servicio: null }, error: null };
+    const response = await post({ ...filtros, servicio: '', ...organizacion }, '0', '', ruta);
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).servicio, '');
+    assert.equal(calls.at(-1).name, nombre);
+    assert.deepEqual(calls.at(-1).params, { filtro_servicio: null, fecha_desde: filtros.fecha_desde,
+      fecha_hasta: null, filtro_canal: null, filtro_empleado_id: null, filtro_legajo: null, filtro_lider: null,
+      filtro_area: 'ATENCION', filtro_subarea: 'SOPORTE', filtro_canalidad: 'DIGITAL', filtro_jefe: 'JEFE' });
+    for (const campo of Object.keys(organizacion)) {
+      calls = [];
+      assert.equal((await post({ ...filtros, [campo]: 42 }, '0', '', ruta)).status, 400);
+      assert.equal(calls.length, 0);
+    }
+    assert.equal((await post({ ...filtros, servicio: '' }, '0', '', ruta)).status, 400);
+    result.data.servicio = 'OTRO';
+    assert.equal((await post(filtros, '0', '', ruta)).status, 502);
+  }
 });
 
 test('FCR detail and tabulations pass pagination, identity and category filters', async () => {

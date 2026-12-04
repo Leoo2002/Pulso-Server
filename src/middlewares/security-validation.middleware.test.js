@@ -46,6 +46,9 @@ before(async () => {
   (req, res) => res.json({ ok: true }));
   app.get('/role', authMiddleware([1]), (req, res) => res.json({ ok: true }));
   app.get('/generic', (req, res) => res.status(401).json({ error: 'Error al crear el token' }));
+  app.get('/notification/:kind', (req, res) => res.status(400).json({
+    error: req.params.kind === 'xss' ? 'script detectado' : 'validación fallida'
+  }));
   server = await new Promise((resolve) => {
     const listener = app.listen(0, '127.0.0.1', () => resolve(listener));
   });
@@ -174,5 +177,48 @@ test('a valid cookie still restores the session and grants protected access', as
     const result = await request(path, token);
     assert.equal(result.status, 200);
     assert.ok(!result.messages.some(({ text }) => text.includes('EVENTO DE SEGURIDAD DETECTADO')));
+  }
+});
+
+test('security notifications are suppressed locally and emails include a copy in deployments', async () => {
+  const nodemailer = require('nodemailer');
+  const originalCreateTransport = nodemailer.createTransport;
+  const savedEnv = Object.fromEntries(
+    ['NODE_ENV', 'RENDER', 'MAIL_ALERTS_ENABLED'].map(key => [key, process.env[key]])
+  );
+  const emails = [];
+  nodemailer.createTransport = () => ({
+    sendMail: async (message) => { emails.push(message); }
+  });
+  process.env.MAIL_ALERTS_ENABLED = 'true';
+
+  try {
+    delete process.env.NODE_ENV;
+    delete process.env.RENDER;
+    const local = await request('/notification/xss');
+    assert.equal(local.status, 400);
+    assert.match(event(local), /Tipo: XSS /);
+    assert.equal(emails.length, 0);
+
+    process.env.NODE_ENV = 'development';
+    await request('/notification/xss');
+    assert.equal(emails.length, 0);
+
+    process.env.RENDER = 'true';
+    await request('/notification/xss');
+    assert.equal(emails.length, 1);
+    assert.equal(emails[0].cc, 'fabrizio.zambanini@konecta.com');
+
+    delete process.env.RENDER;
+    process.env.NODE_ENV = 'production';
+    await request('/notification/validation');
+    assert.equal(emails.length, 2);
+    assert.equal(emails[1].cc, 'fabrizio.zambanini@konecta.com');
+  } finally {
+    nodemailer.createTransport = originalCreateTransport;
+    for (const [key, value] of Object.entries(savedEnv)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
   }
 });

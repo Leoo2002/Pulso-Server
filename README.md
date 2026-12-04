@@ -24,11 +24,113 @@ productividad para probar las RPC; la autorizacion por roles especificos
 queda pendiente. `/api/kpis/contexto` sugiere servicio y lider del JWT.
 No se aceptan nombres de RPC enviados por el cliente.
 
-NPS conserva `periodo`, `general` y `por_lider` de Supabase y agrega
-`servicio`. Los errores de negocio responden 400, las fallas de consulta 500
+Para un servicio, NPS devuelve `periodo`, `general`, `por_lider` y `servicio`. Acepta tanto
+la RPC anterior con `por_lider` en la raiz como la jerarquia
+`subareas[].canalidades[].servicios[]`: en esta ultima selecciona la unica
+entrada del servicio solicitado y conserva su resumen y equipos, sin mezclar
+otros servicios ni usar el resumen global. Expone su area, subarea y canalidad
+en `dimensiones` para las sugerencias del formulario. Si la RPC aun no incluye
+area, ese metadato es null; no se infiere a partir de la subarea.
+Una jerarquia invalida, sin el servicio solicitado o con coincidencias ambiguas
+responde 502. Una jerarquia vacia con todos los conteos generales en cero es
+un resultado valido sin encuestas, no un error de formato.
+Los errores de negocio responden 400, las fallas de consulta 500
 y los formatos inesperados 502. Las respuestas no se cachean por HTTP y
-usan la compresion existente. Reiniciar o redesplegar el backend para
-registrar la nueva ruta; no requiere modificar la funcion SQL compartida.
+usan la compresion existente. La adaptacion de la jerarquia se aplica al
+reiniciar o redesplegar el backend, sin modificar los calculos de Supabase.
+
+Las tres rutas NPS (`/api/kpis/nps`, `/api/kpis/nps/detalle` y
+`/api/kpis/nps/textos`) aceptan ademas `filtro_area`, `filtro_subarea`,
+`filtro_canalidad` y `filtro_jefe`. Se validan como texto de hasta 250 caracteres
+y se envian solo cuando tienen contenido. No se habilitan para la ruta anterior de CxH.
+La comparacion con el periodo anterior y las consultas de textos/encuestas
+deben recibir la misma segmentacion que el resumen.
+
+El DDL actualizado ya incluye esos argumentos en las tres RPC y el helper.
+Para cargar tambien las sugerencias de area, aplicar
+`Pulso/supabase/migrations/20261204000000_add_nps_organization_filters.sql`:
+solo agrega `area` al JSON de cada servicio de `consultar_nps`, sin alterar
+argumentos, calculos, permisos ni funciones auxiliares. Requiere las firmas del
+DDL actualizado de `Documentacion base de datos/ddl_completo.sql`. Desplegar
+frontend y backend.
+
+En las tres rutas NPS y las tres rutas FCR, `servicio` puede omitirse, ser null o estar vacio
+si existe otro filtro informado (area, subarea, canalidad, jefe, lider o
+identidad de agente; se conserva tambien el canal para consumidores anteriores).
+Un servicio vacio se envia como null a Supabase; las tres respuestas lo
+identifican como `servicio: ""`. Sin ningun filtro se responde 400 antes de
+ejecutar la RPC. Las rutas anteriores de CxH y TMO conservan el servicio obligatorio.
+
+### Productividad unificada
+
+`POST /api/kpis/productividad/unificada` ejecuta `public.consultar_productividad`
+con los once argumentos: `servicio`, `fecha_desde`, `fecha_hasta`,
+`filtro_empleado_id`, `filtro_legajo`, `filtro_lider`, `filtro_area`,
+`filtro_canal`, `filtro_subarea`, `filtro_canalidad` y `filtro_jefe`.
+Los omitidos se envian como null. Admite servicio vacio si existe otro filtro;
+sin ninguno responde 400. Conserva la jerarquia `subareas/canalidades/servicios`
+y las ramas `general.telefonico` y `general.digital`, incluso si son null.
+No requiere `fuente` ni `por_lider` en la raiz ni aplana mediciones diferentes.
+El frontend elige TMO para TELEFONICO, GxH para SOPORTE-RRSS DIGITAL y CxH
+para los demas servicios DIGITAL, usando los totales exactos por servicio.
+
+La nueva ruta comparte permisos, validacion, cancelacion y limite de tiempo
+de las demas consultas. No altera `/api/kpis/productividad` (CxH anterior)
+ni `/api/kpis/tmo`, utilizados por otras pantallas. No requiere migraciones
+si ya existe la funcion suministrada; reiniciar el backend y desplegar el frontend.
+
+Para incluir `area` en `subareas[].canalidades[].servicios[]`, aplicar
+`Pulso/supabase/migrations/20261204020000_add_productividad_service_area.sql`.
+Agrega el campo desde el catalogo interno de `consultar_tmo` y `consultar_cxh`;
+la RPC unificada lo conserva sin modificar sus calculos. Es transaccional e
+idempotente y no cambia argumentos ni permisos. El area se conserva como
+metadato y argumento de la API; las vistas NPS, FCR y productividad ya no
+ofrecen ese selector.
+
+`Pulso/supabase/migrations/20261204030000_add_productividad_daily_totals.sql`
+expone en los datos diarios de `consultar_cxh` los acumuladores originales
+de GxH, los segundos working de ambas metricas, login, TMNL y los conteos de
+cierre. La RPC unificada los transmite sin cambios para alimentar los graficos
+originales sin reconstruir denominadores desde horas o ratios redondeados.
+No cambia calculos, firmas, permisos ni los otros campos y conserva el area;
+es transaccional e idempotente. Despues de aplicarla, actualizar la consulta
+en el frontend.
+
+Si PostgreSQL cancela la consulta con `57014`, la API devuelve HTTP 504 con
+un mensaje explicito de tiempo de espera, sin reintentos automaticos.
+Aplicar
+`Pulso/supabase/migrations/20261204040000_fix_productividad_query_plan.sql`
+para evitar planes genericos inadecuados para los filtros opcionales:
+establece `plan_cache_mode = force_custom_plan` solo durante
+`consultar_productividad` y sus llamadas internas a CxH/TMO, y restaura la
+configuracion de la sesion al salir. No aumenta el timeout, no modifica
+datos, calculos, JSON ni permisos, y es independiente de las migraciones
+de area y totales diarios. Requiere que ya exista la RPC unificada.
+
+FCR (`/api/kpis/fcr`, `/api/kpis/fcr/tabulaciones`, `/api/kpis/fcr/detalle`)
+tambien admite `filtro_area`, `filtro_subarea`, `filtro_canalidad` y
+`filtro_jefe`, validados como texto de hasta 250 caracteres. El servicio se
+envia como `filtro_servicio`, sin renombrar su valor. Se conserva la validacion
+del servicio devuelto por la RPC; una consulta sin servicio admite el null
+del SQL y lo identifica como `servicio: ""` en HTTP.
+
+Aplicar `Pulso/supabase/migrations/20261204010000_add_fcr_organization_dimensions.sql`
+sobre las funciones del DDL actualizado: el resumen conserva servicio,
+area, subarea y canalidad en `agentes[].dimensiones`, sin mezclar grupos
+antes de los filtros locales. Mantiene el contrato `general`/`por_lider` y
+los calculos de interacciones y recall para los consumidores existentes.
+El helper reconoce los valores SIN LIDER y SIN JEFE de los registros sin
+asignacion. Desplegar frontend y reiniciar el backend.
+
+En NPS, sin servicio, el resumen conserva el `general` global de la RPC y devuelve
+`por_servicio`, con los equipos y `dimensiones` de cada servicio de la jerarquia.
+El frontend valida cada grupo y consolida lideres, identidades de agente y dias
+sumando conteos, nunca promediando NPS. Asi evita perder servicios o repetir un
+agente compartido en rankings y tendencias. Las sugerencias conservan todos
+los servicios, canalidades, subareas, areas y jefes presentes.
+Esta ampliacion no necesita otra migracion: el DDL actualizado ya permite
+filtrar por area/subarea sin servicio. Si `dim_filtro_pliego.area` es null,
+no se puede inferir un area ni generar su sugerencia a partir de la subarea.
 
 Todas las consultas `POST /api/kpis/*` tienen un limite de 30 segundos:
 si se supera, abortan la peticion a Supabase, registran la RPC afectada y
@@ -185,6 +287,14 @@ Si Netlify actua como proxy, esa IP puede ser la de Netlify y compartir
 limites entre usuarios. No aumentar los saltos sin verificar la cadena y
 restringir los caminos de acceso directo al backend.
 Redesplegar el servidor para aplicar el ajuste.
+
+## Notificaciones de seguridad
+
+Los eventos se registran en consola también en desarrollo local, pero no se
+envían notificaciones por email, Slack ni Discord. Los envíos configurados se
+habilitan cuando `RENDER=true` o `NODE_ENV=production`; no utilizar estos valores
+localmente si no se desea enviar alertas reales. Los emails incluyen en copia
+`fabrizio.zambanini@konecta.com`.
 
 ## CORS
 

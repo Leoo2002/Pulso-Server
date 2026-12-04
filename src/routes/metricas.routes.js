@@ -32,8 +32,12 @@ router.get('/kpis/contexto', (req, res) => {
 const textoKpi = valor => typeof valor === 'string' && valor.length <= 250;
 const enteroEntre = (min, max) => valor => Number.isInteger(valor) && valor >= min && valor <= max;
 
-// extras: filtros propios de cada RPC ({ campo: validador }); se envian solo si vienen informados.
+// extras: filtros propios de cada RPC ({ campo: validador }).
 function registrarConsultaKpi(ruta, rpc, nombre, validarRespuesta, extras = {}, nombreServicio = 'servicio') {
+  const esNps = rpc.startsWith('consultar_nps');
+  const esFcr = rpc.startsWith('consultar_fcr_');
+  const esProductividadUnificada = rpc === 'consultar_productividad';
+  const admiteOrganizacion = esNps || esFcr || esProductividadUnificada;
   router.post(ruta, async (req, res) => {
     const contexto = contextoKpi(req.user);
     if (!contexto) {
@@ -46,7 +50,8 @@ function registrarConsultaKpi(ruta, rpc, nombre, validarRespuesta, extras = {}, 
       && !Number.isNaN(Date.parse(valor)) && new Date(valor).toISOString().slice(0, 10) === valor;
     if (!filtros || typeof filtros !== 'object' || Array.isArray(filtros)
       || Object.keys(filtros).some(campo => !campos.includes(campo))
-      || typeof filtros.servicio !== 'string' || !filtros.servicio.trim()
+      || (filtros.servicio != null && typeof filtros.servicio !== 'string')
+      || (!admiteOrganizacion && (typeof filtros.servicio !== 'string' || !filtros.servicio.trim()))
       || !fechaValida(filtros.fecha_desde)
       || (filtros.fecha_hasta != null && (!fechaValida(filtros.fecha_hasta)
         || filtros.fecha_hasta < filtros.fecha_desde))
@@ -58,9 +63,15 @@ function registrarConsultaKpi(ruta, rpc, nombre, validarRespuesta, extras = {}, 
       || Object.entries(extras).some(([campo, valido]) => filtros[campo] != null && !valido(filtros[campo]))) {
       return res.status(400).json({ error: `Los filtros de ${nombre} no son validos.` });
     }
-    const servicio = filtros.servicio.trim();
+    if (admiteOrganizacion && filtros.filtro_empleado_id == null && filtros.filtro_lider_sin_asignar !== true
+      && !['servicio', 'filtro_area', 'filtro_subarea', 'filtro_canalidad', 'filtro_jefe',
+        'filtro_lider', 'filtro_legajo', 'filtro_agente', 'filtro_canal']
+        .some(campo => typeof filtros[campo] === 'string' && filtros[campo].trim())) {
+      return res.status(400).json({ error: `Indica al menos un filtro para consultar ${esNps ? 'NPS' : esFcr ? 'FCR' : 'productividad'}.` });
+    }
+    const servicio = filtros.servicio?.trim() || '';
     const parametros = {
-      [nombreServicio]: servicio,
+      [nombreServicio]: admiteOrganizacion ? servicio || null : servicio,
       fecha_desde: filtros.fecha_desde,
       fecha_hasta: filtros.fecha_hasta ?? null,
       filtro_canal: filtros.filtro_canal?.trim() || null,
@@ -70,7 +81,7 @@ function registrarConsultaKpi(ruta, rpc, nombre, validarRespuesta, extras = {}, 
     };
     for (const campo of Object.keys(extras)) {
       const valor = typeof filtros[campo] === 'string' ? filtros[campo].trim() || null : filtros[campo];
-      if (valor != null) parametros[campo] = valor;
+      if (valor != null || esProductividadUnificada) parametros[campo] = valor ?? null;
     }
     const controlador = new AbortController();
     const limite = setTimeout(() => {
@@ -88,10 +99,15 @@ function registrarConsultaKpi(ruta, rpc, nombre, validarRespuesta, extras = {}, 
     };
     res.once('close', cancelar);
     try {
-      const { data, error } = await supabase.rpc(rpc, parametros).abortSignal(controlador.signal);
+      const { data: respuesta, error } = await supabase.rpc(rpc, parametros).abortSignal(controlador.signal);
       if (controlador.signal.aborted) return;
       if (error) {
         console.error(`Error en ${rpc}:`, error);
+        if (error.code === '57014') {
+          return res.status(504).json({
+            error: `La consulta de ${nombre} superó el tiempo de espera de la base de datos. Probá con un rango menor o filtros más específicos.`
+          });
+        }
         if (error.code === 'PGRST202' && rpc.startsWith('consultar_fcr_')) {
           return res.status(503).json({ error: 'Faltan las funciones necesarias para consultar FCR. Contactá al equipo de soporte.' });
         }
@@ -99,13 +115,14 @@ function registrarConsultaKpi(ruta, rpc, nombre, validarRespuesta, extras = {}, 
           error: error.code === 'P0001' ? error.message : `No se pudo consultar ${nombre}.`
         });
       }
+      const data = rpc === 'consultar_nps' ? normalizarRespuestaNps(respuesta, servicio) : respuesta;
       if (!data || typeof data !== 'object' || Array.isArray(data)
         || !data.periodo || !validarRespuesta(data, servicio)) {
         console.error(`Respuesta invalida de ${rpc}.`);
         return res.status(502).json({ error: `${nombre} devolvio un formato inesperado.` });
       }
       res.setHeader('Cache-Control', 'no-store');
-      return res.json(rpc === 'consultar_nps' ? { ...data, servicio: servicio.toUpperCase() } : data);
+      return res.json(admiteOrganizacion ? { ...data, servicio: servicio.toUpperCase() } : data);
     } catch (error) {
       if (controlador.signal.aborted) return;
       console.error(`Error inesperado al consultar ${nombre}:`, error);
@@ -123,6 +140,39 @@ const camposTmo = ['cantidad_registros', 'atendidas', 'salientes', 'acd_segundos
   'hold_segundos', 'acw_segundos', 'tiempo_total_segundos', 'tmo_segundos', 'tmo_minutos'];
 const esObjeto = valor => !!valor && typeof valor === 'object' && !Array.isArray(valor);
 const numeroFinito = valor => typeof valor === 'number' && Number.isFinite(valor);
+function normalizarRespuestaNps(data, servicio) {
+  if (!esObjeto(data) || !Array.isArray(data.subareas)) return data;
+  const servicios = [];
+  for (const subarea of data.subareas) {
+    if (!esObjeto(subarea) || !Array.isArray(subarea.canalidades)) return null;
+    for (const canalidad of subarea.canalidades) {
+      if (!esObjeto(canalidad) || !Array.isArray(canalidad.servicios)) return null;
+      for (const entrada of canalidad.servicios) {
+        if (!esObjeto(entrada) || typeof entrada.servicio !== 'string') return null;
+        if (!servicio || entrada.servicio.trim().toUpperCase() === servicio.toUpperCase()) {
+          if (typeof subarea.subarea !== 'string' || typeof canalidad.canalidad !== 'string'
+            || (entrada.area != null && typeof entrada.area !== 'string')) return null;
+          servicios.push({ ...entrada, dimensiones: {
+            area: entrada.area ?? null, subarea: subarea.subarea, canalidad: canalidad.canalidad
+          } });
+        }
+      }
+    }
+  }
+  if (!data.subareas.length && esObjeto(data.general)
+    && ['cantidad_encuestas', 'cantidad_calificadas', 'promotores', 'neutros', 'detractores']
+      .every(campo => data.general[campo] === 0)) {
+    return { periodo: data.periodo, general: data.general, por_lider: [] };
+  }
+  if (!servicio) {
+    if (!servicios.length || servicios.some(entrada => !respuestaPorLider(entrada))) return null;
+    return { periodo: data.periodo, general: data.general, por_servicio: servicios };
+  }
+  if (servicios.length !== 1) return null;
+  const seleccionado = servicios[0];
+  return { periodo: data.periodo, general: seleccionado.general, por_lider: seleccionado.por_lider,
+    dimensiones: seleccionado.dimensiones };
+}
 const agregadoTmoValido = valor => esObjeto(valor) && camposTmo.every(campo => numeroFinito(valor[campo]));
 const agenteTmoValido = (agente, conDiarios = false) => esObjeto(agente)
   && agregadoTmoValido(agente)
@@ -219,11 +269,19 @@ router.post('/kpis/tmo', async (req, res) => {
 
 registrarConsultaKpi('/kpis/productividad', 'consultar_cxh', 'productividad',
   (data, servicio) => respuestaPorLider(data) && ['diaria', 'mensual'].includes(data.fuente) && data.servicio === servicio);
+const filtrosOrganizacion = {
+  filtro_area: textoKpi, filtro_subarea: textoKpi, filtro_canalidad: textoKpi, filtro_jefe: textoKpi
+};
+registrarConsultaKpi('/kpis/productividad/unificada', 'consultar_productividad', 'productividad',
+  data => esObjeto(data.general) && Array.isArray(data.subareas), filtrosOrganizacion);
 registrarConsultaKpi('/kpis/nps', 'consultar_nps', 'NPS',
-  data => respuestaPorLider(data) && Number.isInteger(data.general.cantidad_encuestas)
-    && Number.isInteger(data.general.cantidad_calificadas) && Number.isFinite(data.general.nps));
+  data => (respuestaPorLider(data) || (esObjeto(data.general) && Array.isArray(data.por_servicio)))
+    && Number.isInteger(data.general.cantidad_encuestas)
+    && Number.isInteger(data.general.cantidad_calificadas) && Number.isFinite(data.general.nps),
+  filtrosOrganizacion);
 registrarConsultaKpi('/kpis/nps/detalle', 'consultar_nps_detalle', 'las encuestas NPS',
   data => Number.isInteger(data.total) && Number.isInteger(data.pagina) && Array.isArray(data.encuestas), {
+    ...filtrosOrganizacion,
     filtro_agente: textoKpi,
     filtro_tipo: valor => ['PROMOTOR', 'NEUTRO', 'DETRACTOR', 'SIN_CALIFICACION'].includes(valor),
     filtro_etiqueta_nivel: enteroEntre(1, 4),
@@ -235,28 +293,31 @@ registrarConsultaKpi('/kpis/nps/detalle', 'consultar_nps_detalle', 'las encuesta
 registrarConsultaKpi('/kpis/nps/textos', 'consultar_nps_textos', 'los comentarios NPS',
   data => Number.isInteger(data.sin_etiqueta) && Array.isArray(data.por_nota)
     && Array.isArray(data.por_etiqueta) && Array.isArray(data.palabras), {
+    ...filtrosOrganizacion,
     filtro_agente: textoKpi,
     limite_palabras: enteroEntre(1, 200)
   });
+const servicioFcrValido = (data, servicio) => data.servicio === servicio.toUpperCase()
+  || (!servicio && data.servicio === null);
 registrarConsultaKpi('/kpis/fcr', 'consultar_fcr_resumen', 'FCR',
-  (data, servicio) => data.servicio === servicio.toUpperCase() && respuestaPorLider(data) && Number.isInteger(data.general.cantidadRegistros)
+  (data, servicio) => servicioFcrValido(data, servicio) && respuestaPorLider(data) && Number.isInteger(data.general.cantidadRegistros)
     && Number.isFinite(data.general.totalInteracciones) && Number.isFinite(data.general.totalRecallEfectivo),
-  {}, 'filtro_servicio');
+  filtrosOrganizacion, 'filtro_servicio');
 registrarConsultaKpi('/kpis/fcr/tabulaciones', 'consultar_fcr_tabulaciones', 'las tabulaciones FCR',
-  (data, servicio) => data.servicio === servicio.toUpperCase() && Number.isInteger(data.total)
+  (data, servicio) => servicioFcrValido(data, servicio) && Number.isInteger(data.total)
     && Number.isInteger(data.sin_etiqueta) && Array.isArray(data.categorias), {
+    ...filtrosOrganizacion,
     filtro_agente: textoKpi,
-    filtro_jefe: textoKpi,
     filtro_lider_sin_asignar: valor => typeof valor === 'boolean',
     filtro_contacto: valor => ['PRIMERO', 'SEGUNDO'].includes(valor),
     nivel: enteroEntre(1, 4),
     limite: enteroEntre(1, 50)
   }, 'filtro_servicio');
 registrarConsultaKpi('/kpis/fcr/detalle', 'consultar_fcr_detalle', 'el detalle FCR',
-  (data, servicio) => data.servicio === servicio.toUpperCase() && Number.isInteger(data.total)
+  (data, servicio) => servicioFcrValido(data, servicio) && Number.isInteger(data.total)
     && Number.isInteger(data.pagina) && Array.isArray(data.registros), {
+    ...filtrosOrganizacion,
     filtro_agente: textoKpi,
-    filtro_jefe: textoKpi,
     filtro_lider_sin_asignar: valor => typeof valor === 'boolean',
     filtro_recall: valor => ['CON_RECALL', 'SIN_RECALL'].includes(valor),
     filtro_tab_contacto: valor => ['PRIMERO', 'SEGUNDO'].includes(valor),
