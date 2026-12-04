@@ -24,6 +24,12 @@ productividad para probar las RPC; la autorizacion por roles especificos
 queda pendiente. `/api/kpis/contexto` sugiere servicio y lider del JWT.
 No se aceptan nombres de RPC enviados por el cliente.
 
+`GET /api/kpis/alcances` usa los mismos permisos de KPI y ejecuta
+`consultar_kpis_alcances`. Devuelve solo parejas unicas de subarea y servicio
+de todos los meses, sin resultados historicos. Los registros incompletos se
+omiten con una advertencia; los errores o formatos invalidos se notifican.
+El historico puede omitir servicios de `dim_filtro_pliego` sin registros.
+
 Para un servicio, NPS devuelve `periodo`, `general`, `por_lider` y `servicio`. Acepta tanto
 la RPC anterior con `por_lider` en la raiz como la jerarquia
 `subareas[].canalidades[].servicios[]`: en esta ultima selecciona la unica
@@ -295,6 +301,12 @@ envían notificaciones por email, Slack ni Discord. Los envíos configurados se
 habilitan cuando `RENDER=true` o `NODE_ENV=production`; no utilizar estos valores
 localmente si no se desea enviar alertas reales. Los emails incluyen en copia
 `fabrizio.zambanini@konecta.com`.
+
+Al guardar un feedback se envía un correo con su tipo, mensaje, nombre, correo,
+rol y fecha informada. Usa los mismos destinatarios, configuración SMTP y
+restricciones de entorno que los emails de seguridad, sin cooldown. Si el envío
+falla, el feedback permanece guardado y el error se registra en el servidor; no
+hay reintentos automáticos.
 
 ## CORS
 

@@ -16,6 +16,7 @@
  */
 
 const validateInput = require('../validators/input.validator');
+const { notificationsAllowed, sendAlertMail } = require('../services/alert-mail.service');
 
 /**
  * Middleware para validar parámetros de query común en la aplicación
@@ -380,31 +381,13 @@ const ALERT_COOLDOWN_MS = (parseInt(process.env.ALERT_COOLDOWN_MINUTES) || 5) * 
 // Tipos de error que NO generan email (comportamiento normal, no ataques)
 const _NO_EMAIL_TYPES = new Set(['token_missing', 'token_invalid', 'token_expired', 'token_error']);
 
-// Transporter reutilizable (se crea una sola vez)
-let _mailerTransporter = null;
-const _getTransporter = () => {
-  if (!_mailerTransporter) {
-    const nodemailer = require('nodemailer');
-    _mailerTransporter = nodemailer.createTransport({
-      host: process.env.MAIL_HOST,
-      port: parseInt(process.env.MAIL_PORT) || 587,
-      secure: process.env.MAIL_SECURE === 'true',
-      auth: {
-        user: process.env.MAIL_USER,
-        pass: process.env.MAIL_PASS
-      }
-    });
-  }
-  return _mailerTransporter;
-};
-
 /**
  * Envía notificaciones de seguridad (mail/Slack/Discord)
  * Se ejecuta de forma asincrónica sin bloquear la respuesta
  * @private
  */
 const _notifySecurityEvent = async (eventData) => {
-  if (process.env.NODE_ENV !== 'production' && process.env.RENDER !== 'true') {
+  if (!notificationsAllowed()) {
     return;
   }
 
@@ -425,12 +408,7 @@ const _notifySecurityEvent = async (eventData) => {
   // 📧 MAIL: Si está configurado en .env
   if (process.env.MAIL_ALERTS_ENABLED === 'true') {
     try {
-      const transporter = _getTransporter();
-
-      await transporter.sendMail({
-        from: process.env.MAIL_FROM || 'seguridad@pulso.com',
-        to: process.env.MAIL_ALERTS_TO || 'admin@empresa.com',
-        cc: 'fabrizio.zambanini@konecta.com',
+      await sendAlertMail({
         subject: `🚨 ALERTA DE SEGURIDAD [${eventData.severity}] - ${eventData.errorType.toUpperCase()}`,
         html: `
           <!DOCTYPE html>

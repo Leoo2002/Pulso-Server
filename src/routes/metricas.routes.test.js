@@ -63,6 +63,36 @@ function post(body = filtros, rango = '0', lider = 'LIDER A', ruta = '/kpis/prod
   });
 }
 
+test('scope catalog requires KPI access and returns unique historical subarea-service pairs only', async () => {
+  result = { data: [
+    { subarea: ' HOGAR ', servicio: 'CUSTOMER HOGAR', mes: '2026-01-01', resultado: '91%' },
+    { subarea: 'HOGAR', servicio: 'CUSTOMER HOGAR', mes: '2026-11-01' },
+    { subarea: 'MOVIL', servicio: 'CUSTOMER ONBOARDING' },
+    { subarea: null, servicio: 'SIN SUBAREA' }
+  ], error: null };
+  calls = [];
+  assert.equal((await fetch(`${base}/kpis/alcances`)).status, 401);
+  assert.equal((await fetch(`${base}/kpis/alcances`, { headers: { 'x-test-range': '0', 'x-test-no-kpi-tool': '1' } })).status, 403);
+  assert.equal(calls.length, 0);
+  const respuesta = await fetch(`${base}/kpis/alcances`, { headers: { 'x-test-range': '0' } });
+  assert.equal(respuesta.status, 200);
+  assert.equal(respuesta.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await respuesta.json(), [
+    { subarea: 'HOGAR', servicio: 'CUSTOMER HOGAR' }, { subarea: 'MOVIL', servicio: 'CUSTOMER ONBOARDING' }
+  ]);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].name, 'consultar_kpis_alcances');
+});
+
+test('scope catalog reports invalid RPC responses and database errors', async () => {
+  result = { data: [{ subarea: 42, servicio: 'SOPORTE-RRSS' }], error: null };
+  assert.equal((await fetch(`${base}/kpis/alcances`, { headers: { 'x-test-range': '0' } })).status, 502);
+  result = { data: null, error: { code: '57014', message: 'timeout' } };
+  const respuesta = await fetch(`${base}/kpis/alcances`, { headers: { 'x-test-range': '0' } });
+  assert.equal(respuesta.status, 504);
+  assert.match((await respuesta.json()).error, /alcances/);
+});
+
 test('unified productivity forwards all eleven RPC arguments and preserves the mixed hierarchy', async () => {
   const data = { periodo: { desde: '2026-09-01', hasta: '2026-09-01' },
     general: { telefonico: { atendidas: 1 }, digital: { total_casos_gxh: 2 } },

@@ -5,6 +5,7 @@ const { supabase, SUPABASE_URL, SUPABASE_KEY } = require('../config/database');
 const { registerMetricas } = require('../services/metricas.service');
 const { PERMISOS_VISTAS, ACCESOS_EXTRA } = require('../constants/permissions');
 const { canAccessKpis } = require('../utils/kpi-access');
+const { notifyFeedback } = require('../services/feedback-notification.service');
 
 // Temporal: cualquier perfil con acceso a metricas puede consultar cualquier servicio/lider
 // para validar la RPC. El control por roles se agregara mas adelante.
@@ -27,6 +28,53 @@ router.get('/kpis/contexto', (req, res) => {
   }
   res.setHeader('Cache-Control', 'no-store');
   res.json(contexto);
+});
+
+router.get('/kpis/alcances', async (req, res) => {
+  if (!contextoKpi(req.user)) {
+    return res.status(req.user ? 403 : 401).json({ error: 'La sesion no permite consultar KPIs.' });
+  }
+  const controlador = new AbortController();
+  const limite = setTimeout(() => {
+    controlador.abort();
+    if (!res.destroyed) res.status(504).json({ error: 'La consulta de alcances demoró demasiado. Reintentá.' });
+  }, 30000);
+  const cancelar = () => { if (!res.writableEnded) controlador.abort(); };
+  res.once('close', cancelar);
+  try {
+    const { data, error } = await supabase.rpc('consultar_kpis_alcances').abortSignal(controlador.signal);
+    if (controlador.signal.aborted) return;
+    if (error) {
+      console.error('Error en consultar_kpis_alcances:', error);
+      return res.status(error.code === '57014' ? 504 : 500).json({ error: 'No se pudieron consultar los alcances de KPIs.' });
+    }
+    if (!Array.isArray(data) || data.some(item => !item || typeof item !== 'object' || Array.isArray(item)
+      || (item.subarea != null && typeof item.subarea !== 'string')
+      || (item.servicio != null && typeof item.servicio !== 'string'))) {
+      console.error('Respuesta invalida de consultar_kpis_alcances.');
+      return res.status(502).json({ error: 'Los alcances de KPIs devolvieron un formato inesperado.' });
+    }
+    const pares = new Map();
+    let incompletos = 0;
+    for (const item of data) {
+      const subarea = item.subarea?.trim(), servicio = item.servicio?.trim();
+      if (!subarea || !servicio) { incompletos++; continue; }
+      const clave = JSON.stringify([subarea.toUpperCase(), servicio.toUpperCase()]);
+      if (!pares.has(clave)) pares.set(clave, { subarea, servicio });
+    }
+    if (incompletos) console.warn(`Alcances de KPIs: ${incompletos} registros sin subarea o servicio.`);
+    const resultado = [...pares.values()].sort((a, b) =>
+      a.subarea.localeCompare(b.subarea) || a.servicio.localeCompare(b.servicio));
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json(resultado);
+  } catch (error) {
+    if (controlador.signal.aborted) return;
+    console.error('Error inesperado al consultar alcances de KPIs:', error);
+    return res.status(500).json({ error: 'No se pudieron consultar los alcances de KPIs.' });
+  } finally {
+    clearTimeout(limite);
+    res.removeListener('close', cancelar);
+  }
 });
 
 const textoKpi = valor => typeof valor === 'string' && valor.length <= 250;
@@ -558,6 +606,7 @@ router.post("/feedback", async (req, res) => {
     console.error(error);
     return res.status(500).json({ error: error.message });
   }
+  notifyFeedback(feedback).catch(error => console.error('Error enviando notificación de feedback:', error));
   res.json(data);
 });
 
