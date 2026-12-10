@@ -90,6 +90,21 @@ No requiere `fuente` ni `por_lider` en la raiz ni aplana mediciones diferentes.
 El frontend elige TMO para TELEFONICO, GxH para SOPORTE-RRSS DIGITAL y CxH
 para los demas servicios DIGITAL, usando los totales exactos por servicio.
 
+La ruta unificada reutiliza respuestas validas durante 30 segundos por instancia
+del backend, con un maximo de 8 entradas y 8 MiB de JSON almacenado en total.
+La clave incluye un hash de la sesion autenticada completa y los parametros RPC:
+no se comparte entre sesiones ni alcances diferentes. La autorizacion y los
+filtros se validan antes de leer la cache. No guarda errores ni respuestas
+invalidas; una consulta anterior no puede sobrescribir una actualizacion nueva.
+`X-KPI-Cache: HIT` identifica la reutilizacion y `MISS` una consulta a Supabase.
+Las respuestas siguen usando `Cache-Control: no-store` para caches HTTP.
+Actualizar y Reintentar en el frontend envian `Cache-Control: no-cache` para
+invalidar la entrada y consultar nuevamente, tambien en comparaciones forzadas.
+La cache evita RPC repetidas al cambiar de vista; no acelera la primera carga,
+no comparte entradas entre procesos y desaparece al reiniciar el backend.
+Los cambios externos de datos pueden tardar hasta 30 segundos en reflejarse en
+esta capa; Actualizar evita esa espera. Desplegar frontend y backend juntos.
+
 La nueva ruta comparte permisos, validacion, cancelacion y limite de tiempo
 de las demas consultas. No altera `/api/kpis/productividad` (CxH anterior)
 ni `/api/kpis/tmo`, utilizados por otras pantallas. No requiere migraciones

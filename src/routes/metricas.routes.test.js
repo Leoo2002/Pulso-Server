@@ -55,10 +55,11 @@ function tmoPayload(servicio = 'SOPORTE') {
     general: { ...general, talk_saliente_segundos: 0 }, por_filtro_pliego: [],
     por_agente: [], por_lider: [] };
 }
-function post(body = filtros, rango = '0', lider = 'LIDER A', ruta = '/kpis/productividad', signal) {
+function post(body = filtros, rango = '0', lider = 'LIDER A', ruta = '/kpis/productividad', signal, refrescar = true) {
   return fetch(`${base}${ruta}`, {
     method: 'POST', headers: { 'Content-Type': 'application/json',
-      ...(rango ? { 'x-test-range': rango } : {}), 'x-test-leader': lider },
+      ...(rango ? { 'x-test-range': rango } : {}), 'x-test-leader': lider,
+      ...(refrescar ? { 'Cache-Control': 'no-cache' } : {}) },
     body: JSON.stringify(body), signal
   });
 }
@@ -141,6 +142,41 @@ test('KPI server timing measures the RPC wait without changing the response', as
   assert.ok(Number(mediciones[1]) >= 20, 'El tiempo de RPC debe incluir la espera simulada.');
   assert.ok(Number(mediciones[2]) >= 0);
   assert.deepEqual(await respuesta.json(), { ...data, servicio: 'SOPORTE-RRSS' });
+});
+
+test('productivity cache reuses valid responses, isolates sessions and scopes, and honors refresh', async () => {
+  const ruta = '/kpis/productividad/unificada';
+  const data = { periodo: { desde: '2026-09-01', hasta: '2026-09-30' },
+    general: { telefonico: null, digital: { total_casos_gxh: 1 } }, subareas: [] };
+  result = { data, error: null };
+  calls = [];
+  const consultar = (lider = 'CACHE USER', body = filtros, refrescar = false) =>
+    post(body, '0', lider, ruta, undefined, refrescar);
+  const primera = await consultar();
+  assert.equal(primera.headers.get('x-kpi-cache'), 'MISS');
+  const json = await primera.text();
+  const segunda = await consultar();
+  assert.equal(segunda.headers.get('x-kpi-cache'), 'HIT');
+  assert.match(segunda.headers.get('server-timing'), /^cache;dur=\d+\.\d$/);
+  assert.equal(segunda.headers.get('cache-control'), 'no-store');
+  assert.equal(await segunda.text(), json);
+  assert.equal(calls.length, 1);
+  assert.equal((await consultar('ANOTHER CACHE USER')).headers.get('x-kpi-cache'), 'MISS');
+  assert.equal((await consultar('CACHE USER', { ...filtros, filtro_canalidad: 'DIGITAL' }))
+    .headers.get('x-kpi-cache'), 'MISS');
+  assert.equal(calls.length, 3);
+  result = { data: { ...data, general: { ...data.general, digital: { total_casos_gxh: 2 } } }, error: null };
+  const actualizada = await consultar('CACHE USER', filtros, true);
+  assert.equal(actualizada.headers.get('x-kpi-cache'), 'MISS');
+  assert.equal((await actualizada.json()).general.digital.total_casos_gxh, 2);
+  assert.equal(calls.length, 4);
+  const nueva = await consultar();
+  assert.equal(nueva.headers.get('x-kpi-cache'), 'HIT');
+  assert.equal((await nueva.json()).general.digital.total_casos_gxh, 2);
+  result = { data: null, error: { code: 'P0001', message: 'Error de prueba' } };
+  assert.equal((await consultar('CACHE USER', filtros, true)).status, 400);
+  result = { data, error: null };
+  assert.equal((await consultar()).headers.get('x-kpi-cache'), 'MISS');
 });
 
 test('unified productivity accepts empty branches, surfaces business errors and rejects legacy flat responses', async () => {

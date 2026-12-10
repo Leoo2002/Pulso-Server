@@ -1,6 +1,9 @@
 // Rutas para métricas y productividad
 const express = require('express');
 const { performance } = require('node:perf_hooks');
+const { createHash } = require('node:crypto');
+const { ProductividadCache } = require('../utils/productividad-cache');
+const productividadCache = new ProductividadCache();
 const router = express.Router();
 const { supabase, SUPABASE_URL, SUPABASE_KEY } = require('../config/database');
 const { registerMetricas } = require('../services/metricas.service');
@@ -132,6 +135,25 @@ function registrarConsultaKpi(ruta, rpc, nombre, validarRespuesta, extras = {}, 
       const valor = typeof filtros[campo] === 'string' ? filtros[campo].trim() || null : filtros[campo];
       if (valor != null || esProductividadUnificada) parametros[campo] = valor ?? null;
     }
+    let claveCache;
+    let entradaCache;
+    if (esProductividadUnificada) {
+      const inicioCache = performance.now();
+      claveCache = createHash('sha256')
+        .update(JSON.stringify(req.user)).update('\0')
+        .update(JSON.stringify(parametros)).digest('hex');
+      const forzarConsulta = /(?:^|,)\s*(?:no-cache|no-store|max-age=0)(?:\s|,|$)/i
+        .test(req.get('Cache-Control') || '');
+      const json = forzarConsulta ? null : productividadCache.consultar(claveCache);
+      if (json) {
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('X-KPI-Cache', 'HIT');
+        res.setHeader('Server-Timing', `cache;dur=${(performance.now() - inicioCache).toFixed(1)}`);
+        return res.type('json').send(json);
+      }
+      entradaCache = productividadCache.iniciar(claveCache);
+      res.setHeader('X-KPI-Cache', 'MISS');
+    }
     const controlador = new AbortController();
     const limite = setTimeout(() => {
       console.error(`Tiempo de espera agotado en ${rpc} (30 segundos).`);
@@ -177,12 +199,18 @@ function registrarConsultaKpi(ruta, rpc, nombre, validarRespuesta, extras = {}, 
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader('Server-Timing',
         `${tiempoRpc}, preparacion;dur=${(performance.now() - finRpc).toFixed(1)}`);
+      if (esProductividadUnificada) {
+        const json = JSON.stringify({ ...data, servicio: servicio.toUpperCase() });
+        productividadCache.guardar(claveCache, entradaCache, json);
+        return res.type('json').send(json);
+      }
       return res.json(admiteOrganizacion ? { ...data, servicio: servicio.toUpperCase() } : data);
     } catch (error) {
       if (controlador.signal.aborted) return;
       console.error(`Error inesperado al consultar ${nombre}:`, error);
       return res.status(500).json({ error: `No se pudo consultar ${nombre}.` });
     } finally {
+      if (esProductividadUnificada) productividadCache.descartar(claveCache, entradaCache);
       clearTimeout(limite);
       res.removeListener('close', cancelar);
     }
