@@ -45,6 +45,16 @@ y los formatos inesperados 502. Las respuestas no se cachean por HTTP y
 usan la compresion existente. La adaptacion de la jerarquia se aplica al
 reiniciar o redesplegar el backend, sin modificar los calculos de Supabase.
 
+Las rutas registradas de productividad, NPS y FCR incluyen `Server-Timing`
+en las respuestas que reciben resultado de Supabase. `supabase` mide la espera
+de la RPC, incluida la comunicacion HTTP y la lectura de su respuesta; no es
+tiempo SQL puro. En respuestas exitosas, `preparacion` mide la adaptacion y
+validacion posteriores a la RPC, antes de `res.json`. No incluye serializacion,
+compresion, descarga, autenticacion previa ni arranque de la funcion del servidor.
+Los valores estan en milisegundos, no contienen filtros ni datos individuales.
+Para diagnosticar produccion, desplegar el backend y revisar la cabecera en
+Network junto con TTFB y Content Download. No cambia los calculos ni requiere SQL.
+
 Las tres rutas NPS (`/api/kpis/nps`, `/api/kpis/nps/detalle` y
 `/api/kpis/nps/textos`) aceptan ademas `filtro_area`, `filtro_subarea`,
 `filtro_canalidad` y `filtro_jefe`. Se validan como texto de hasta 250 caracteres

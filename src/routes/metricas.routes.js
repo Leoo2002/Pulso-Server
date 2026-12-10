@@ -1,5 +1,6 @@
 // Rutas para métricas y productividad
 const express = require('express');
+const { performance } = require('node:perf_hooks');
 const router = express.Router();
 const { supabase, SUPABASE_URL, SUPABASE_KEY } = require('../config/database');
 const { registerMetricas } = require('../services/metricas.service');
@@ -147,8 +148,12 @@ function registrarConsultaKpi(ruta, rpc, nombre, validarRespuesta, extras = {}, 
     };
     res.once('close', cancelar);
     try {
+      const inicioRpc = performance.now();
       const { data: respuesta, error } = await supabase.rpc(rpc, parametros).abortSignal(controlador.signal);
+      const finRpc = performance.now();
       if (controlador.signal.aborted) return;
+      const tiempoRpc = `supabase;dur=${(finRpc - inicioRpc).toFixed(1)}`;
+      res.setHeader('Server-Timing', tiempoRpc);
       if (error) {
         console.error(`Error en ${rpc}:`, error);
         if (error.code === '57014') {
@@ -170,6 +175,8 @@ function registrarConsultaKpi(ruta, rpc, nombre, validarRespuesta, extras = {}, 
         return res.status(502).json({ error: `${nombre} devolvio un formato inesperado.` });
       }
       res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Server-Timing',
+        `${tiempoRpc}, preparacion;dur=${(performance.now() - finRpc).toFixed(1)}`);
       return res.json(admiteOrganizacion ? { ...data, servicio: servicio.toUpperCase() } : data);
     } catch (error) {
       if (controlador.signal.aborted) return;

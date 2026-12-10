@@ -125,6 +125,24 @@ test('unified productivity rejects missing scopes and invalid organization input
   assert.equal((await post(filtros, '', '', '/kpis/productividad/unificada')).status, 401);
 });
 
+test('KPI server timing measures the RPC wait without changing the response', async () => {
+  const data = { periodo: { desde: '2026-09-01', hasta: '2026-09-30' },
+    general: { telefonico: null, digital: null }, subareas: [] };
+  result = { data, error: null };
+  resolverRpc = async () => {
+    await new Promise(resolve => setTimeout(resolve, 30));
+    return result;
+  };
+  const respuesta = await post(filtros, '0', '', '/kpis/productividad/unificada');
+  assert.equal(respuesta.status, 200);
+  const timing = respuesta.headers.get('server-timing');
+  const mediciones = /^supabase;dur=(\d+\.\d), preparacion;dur=(\d+\.\d)$/.exec(timing);
+  assert.ok(mediciones, `Server-Timing inesperado: ${timing}`);
+  assert.ok(Number(mediciones[1]) >= 20, 'El tiempo de RPC debe incluir la espera simulada.');
+  assert.ok(Number(mediciones[2]) >= 0);
+  assert.deepEqual(await respuesta.json(), { ...data, servicio: 'SOPORTE-RRSS' });
+});
+
 test('unified productivity accepts empty branches, surfaces business errors and rejects legacy flat responses', async () => {
   const data = { periodo: { desde: '2026-09-01', hasta: '2026-09-30' },
     general: { telefonico: null, digital: null }, subareas: [] };
@@ -145,6 +163,7 @@ test('unified productivity reports database statement timeouts as 504 without re
   calls = [];
   const respuesta = await post(filtros, '0', '', '/kpis/productividad/unificada');
   assert.equal(respuesta.status, 504);
+  assert.match(respuesta.headers.get('server-timing'), /^supabase;dur=\d+\.\d$/);
   assert.match((await respuesta.json()).error, /productividad.*tiempo de espera de la base de datos/);
   assert.equal(calls.length, 1);
 });
