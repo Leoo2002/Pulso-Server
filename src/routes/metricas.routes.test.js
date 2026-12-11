@@ -144,6 +144,52 @@ test('KPI server timing measures the RPC wait without changing the response', as
   assert.deepEqual(await respuesta.json(), { ...data, servicio: 'SOPORTE-RRSS' });
 });
 
+test('KPI endpoints encode requested responses and preserve Unicode, caching and errors', async () => {
+  const periodo = { desde: '2026-09-01', hasta: '2026-09-30' };
+  const data = [
+    ['/kpis/productividad', filtros, payload()],
+    ['/kpis/productividad/unificada', filtros, { periodo, general: { telefonico: null, digital: null }, subareas: [] }],
+    ['/kpis/tmo', { ...filtros, servicio: 'SOPORTE', fecha_hasta: periodo.hasta }, tmoPayload()],
+    ['/kpis/nps', filtros, { periodo, general: { cantidad_encuestas: 0, cantidad_calificadas: 0, nps: 0 }, por_lider: [] }],
+    ['/kpis/nps/textos', filtros, { periodo, sin_etiqueta: 0, por_nota: [], por_etiqueta: [], palabras: ['Atención 😀'] }],
+    ['/kpis/nps/detalle', filtros, { periodo, total: 0, pagina: 1, encuestas: [] }],
+    ['/kpis/fcr', filtros, { periodo, servicio: filtros.servicio, general: { cantidadRegistros: 0,
+      totalInteracciones: 0, totalRecallEfectivo: 0 }, por_lider: [] }],
+    ['/kpis/fcr/tabulaciones', filtros, { periodo, servicio: filtros.servicio, total: 0, sin_etiqueta: 0,
+      total_con_recall: 0, sin_etiqueta_con_recall: 0, categorias: [] }],
+    ['/kpis/fcr/detalle', filtros, { periodo, servicio: filtros.servicio, total: 0, pagina: 1, registros: [] }]
+  ];
+  for (const [ruta, body, respuesta] of data) {
+    result = { data: respuesta, error: null };
+    const consultar = () => fetch(`${base}${ruta}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'x-test-range': '0',
+        'x-test-leader': 'ENCODING TEST', 'X-KPI-Formato': 'base64-json-v1' },
+      body: JSON.stringify(body)
+    });
+    const primera = await consultar();
+    assert.equal(primera.status, 200, ruta);
+    assert.match(primera.headers.get('vary'), /X-KPI-Formato/i);
+    const texto = await primera.text();
+    assert.ok(!texto.includes('Atención'), ruta);
+    const sobre = JSON.parse(texto);
+    assert.equal(sobre.formato, 'base64-json-v1');
+    const decoded = JSON.parse(Buffer.from(sobre.datos, 'base64').toString('utf8'));
+    assert.deepEqual(decoded, ruta === '/kpis/tmo' || ruta === '/kpis/productividad'
+      ? respuesta : { ...respuesta, servicio: body.servicio.toUpperCase() });
+    if (ruta === '/kpis/productividad/unificada') {
+      const segunda = await consultar();
+      assert.equal(segunda.headers.get('x-kpi-cache'), 'HIT');
+      assert.deepEqual(await segunda.json(), sobre);
+    }
+  }
+  const fallo = await fetch(`${base}/kpis/fcr`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'x-test-range': '0',
+      'X-KPI-Formato': 'base64-json-v1' }, body: JSON.stringify({})
+  });
+  assert.equal(fallo.status, 400);
+  assert.match((await fallo.json()).error, /filtros/);
+});
+
 test('productivity cache reuses valid responses, isolates sessions and scopes, and honors refresh', async () => {
   const ruta = '/kpis/productividad/unificada';
   const data = { periodo: { desde: '2026-09-01', hasta: '2026-09-30' },

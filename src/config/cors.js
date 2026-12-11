@@ -9,7 +9,7 @@ const corsOptions = {
   ],  
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'Cache-Control']
+  allowedHeaders: ['Content-Type', 'Authorization', 'Cache-Control', 'X-KPI-Formato']
 };
 
 module.exports = corsOptions;

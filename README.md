@@ -79,6 +79,17 @@ ejecutar la RPC. Las rutas anteriores de CxH y TMO conservan el servicio obligat
 
 ### Productividad unificada
 
+Las consultas de productividad, TMO, NPS y FCR admiten la cabecera
+`X-KPI-Formato: base64-json-v1`. Con ella las respuestas exitosas contienen
+`{ formato: "base64-json-v1", datos: "..." }`, donde `datos` es el JSON UTF-8
+codificado en Base64. El frontend solicita y decodifica este formato para las
+consultas de KPI, incluidas las respuestas desde cache; errores HTTP mantienen
+su formato habitual. Sin la cabecera se conserva el JSON original para otros
+clientes. El contexto y el catalogo compartidos no se codifican.
+Base64 solo dificulta la lectura casual: no cifra ni protege los datos de
+quien tiene acceso a ellos. Aumenta el tamaño sin comprimir y agrega trabajo de
+codificacion. Desplegar el backend antes que el frontend actualizado.
+
 `POST /api/kpis/productividad/unificada` ejecuta `public.consultar_productividad`
 con los once argumentos: `servicio`, `fecha_desde`, `fecha_hasta`,
 `filtro_empleado_id`, `filtro_legajo`, `filtro_lider`, `filtro_area`,

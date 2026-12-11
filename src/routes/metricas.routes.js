@@ -84,6 +84,14 @@ router.get('/kpis/alcances', async (req, res) => {
 const textoKpi = valor => typeof valor === 'string' && valor.length <= 250;
 const enteroEntre = (min, max) => valor => Number.isInteger(valor) && valor >= min && valor <= max;
 
+function enviarJsonKpi(req, res, json) {
+  res.vary('X-KPI-Formato');
+  if (req.get('X-KPI-Formato') === 'base64-json-v1') {
+    return res.json({ formato: 'base64-json-v1', datos: Buffer.from(json, 'utf8').toString('base64') });
+  }
+  return res.type('json').send(json);
+}
+
 // extras: filtros propios de cada RPC ({ campo: validador }).
 function registrarConsultaKpi(ruta, rpc, nombre, validarRespuesta, extras = {}, nombreServicio = 'servicio') {
   const esNps = rpc.startsWith('consultar_nps');
@@ -149,7 +157,7 @@ function registrarConsultaKpi(ruta, rpc, nombre, validarRespuesta, extras = {}, 
         res.setHeader('Cache-Control', 'no-store');
         res.setHeader('X-KPI-Cache', 'HIT');
         res.setHeader('Server-Timing', `cache;dur=${(performance.now() - inicioCache).toFixed(1)}`);
-        return res.type('json').send(json);
+        return enviarJsonKpi(req, res, json);
       }
       entradaCache = productividadCache.iniciar(claveCache);
       res.setHeader('X-KPI-Cache', 'MISS');
@@ -202,9 +210,9 @@ function registrarConsultaKpi(ruta, rpc, nombre, validarRespuesta, extras = {}, 
       if (esProductividadUnificada) {
         const json = JSON.stringify({ ...data, servicio: servicio.toUpperCase() });
         productividadCache.guardar(claveCache, entradaCache, json);
-        return res.type('json').send(json);
+        return enviarJsonKpi(req, res, json);
       }
-      return res.json(admiteOrganizacion ? { ...data, servicio: servicio.toUpperCase() } : data);
+      return enviarJsonKpi(req, res, JSON.stringify(admiteOrganizacion ? { ...data, servicio: servicio.toUpperCase() } : data));
     } catch (error) {
       if (controlador.signal.aborted) return;
       console.error(`Error inesperado al consultar ${nombre}:`, error);
@@ -339,7 +347,7 @@ router.post('/kpis/tmo', async (req, res) => {
       return res.status(502).json({ error: 'TMO devolvio un formato inesperado.' });
     }
     res.setHeader('Cache-Control', 'no-store');
-    return res.json(data);
+    return enviarJsonKpi(req, res, JSON.stringify(data));
   } catch (error) {
     if (controlador.signal.aborted) return;
     console.error('Error inesperado al consultar TMO:', error);
