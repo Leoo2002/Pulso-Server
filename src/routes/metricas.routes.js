@@ -388,7 +388,8 @@ registrarConsultaKpi('/kpis/fcr', 'consultar_fcr_resumen', 'FCR',
   filtrosOrganizacion, 'filtro_servicio');
 registrarConsultaKpi('/kpis/fcr/tabulaciones', 'consultar_fcr_tabulaciones', 'las tabulaciones FCR',
   (data, servicio) => servicioFcrValido(data, servicio) && Number.isInteger(data.total)
-    && Number.isInteger(data.sin_etiqueta) && Array.isArray(data.categorias), {
+    && Number.isInteger(data.sin_etiqueta) && Number.isInteger(data.total_con_recall)
+    && Number.isInteger(data.sin_etiqueta_con_recall) && Array.isArray(data.categorias), {
     ...filtrosOrganizacion,
     filtro_agente: textoKpi,
     filtro_lider_sin_asignar: valor => typeof valor === 'boolean',

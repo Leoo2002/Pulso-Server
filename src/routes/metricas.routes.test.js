@@ -369,7 +369,7 @@ test('FCR forwards organization scopes without requiring a service across all co
     filtro_canalidad: ' DIGITAL ', filtro_jefe: ' JEFE ' };
   for (const [ruta, nombre, data] of [
     ['/kpis/fcr', 'consultar_fcr_resumen', { general: { cantidadRegistros: 0, totalInteracciones: 0, totalRecallEfectivo: 0 }, por_lider: [] }],
-    ['/kpis/fcr/tabulaciones', 'consultar_fcr_tabulaciones', { total: 0, sin_etiqueta: 0, categorias: [] }],
+    ['/kpis/fcr/tabulaciones', 'consultar_fcr_tabulaciones', { total: 0, sin_etiqueta: 0, total_con_recall: 0, sin_etiqueta_con_recall: 0, categorias: [] }],
     ['/kpis/fcr/detalle', 'consultar_fcr_detalle', { total: 0, pagina: 1, registros: [] }]
   ]) {
     result = { data: { ...data, periodo, servicio: null }, error: null };
@@ -403,13 +403,15 @@ test('FCR detail and tabulations pass pagination, identity and category filters'
     filtro_legajo: null, filtro_lider: null, filtro_agente: 'AGENTE', filtro_jefe: 'JEFE',
     filtro_recall: 'CON_RECALL', filtro_tab_contacto: 'SEGUNDO', filtro_tab_nivel: 2,
     filtro_tab: 'CONSULTA', pagina: 2, tamano_pagina: 1 });
-  result = { data: { servicio: 'ONBOARDING', periodo, total: 3, sin_etiqueta: 2, categorias: [] }, error: null };
+  result = { data: { servicio: 'ONBOARDING', periodo, total: 3, sin_etiqueta: 2, total_con_recall: 1, sin_etiqueta_con_recall: 1, categorias: [] }, error: null };
   const tabs = await post({ ...filtros, servicio: 'ONBOARDING', filtro_contacto: 'PRIMERO', nivel: 4, limite: 10 },
     '0', '', '/kpis/fcr/tabulaciones');
   assert.equal(tabs.status, 200);
   assert.equal(calls.at(-1).name, 'consultar_fcr_tabulaciones');
   assert.equal(calls.at(-1).params.filtro_contacto, 'PRIMERO');
   assert.equal(calls.at(-1).params.nivel, 4);
+  delete result.data.sin_etiqueta_con_recall;
+  assert.equal((await post({ ...filtros, servicio: 'ONBOARDING' }, '0', '', '/kpis/fcr/tabulaciones')).status, 502);
 });
 
 test('FCR rejects invalid filters and makes missing migrations and malformed responses visible', async () => {
