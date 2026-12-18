@@ -94,6 +94,47 @@ test('scope catalog reports invalid RPC responses and database errors', async ()
   assert.match((await respuesta.json()).error, /alcances/);
 });
 
+test('AC forwards all eleven named RPC arguments including null filters without mixing families', async () => {
+  const data = { periodo: { desde: '2026-09-01', hasta: '2026-09-30' },
+    general: { hogar: { ac_pct: 20 }, movil: { ac_pct: 3 } }, subareas: [] };
+  result = { data, error: null };
+  const respuesta = await post({ ...filtros, servicio: '', fecha_hasta: '2026-09-30' }, '0', '', '/kpis/ac');
+  assert.equal(respuesta.status, 200);
+  assert.deepEqual(await respuesta.json(), { ...data, servicio: '' });
+  assert.deepEqual(calls.at(-1), { name: 'consultar_ac', params: {
+    filtro_servicio: null, fecha_desde: '2026-09-01', fecha_hasta: '2026-09-30',
+    filtro_area: null, filtro_subarea: null, filtro_canalidad: null, filtro_jefe: null,
+    filtro_canal: null, filtro_empleado_id: null, filtro_legajo: null, filtro_lider: null
+  } });
+  await post({ ...filtros, servicio: ' CUSTOMER HOGAR ', filtro_empleado_id: 12,
+    filtro_lider: ' LIDER A ', filtro_area: ' AREA ', filtro_subarea: ' HOGAR ',
+    filtro_canal: ' DIGITAL ', filtro_canalidad: ' DIGITAL ', filtro_jefe: ' JEFE A ' }, '0', '', '/kpis/ac');
+  assert.deepEqual(calls.at(-1).params, {
+    filtro_servicio: 'CUSTOMER HOGAR', fecha_desde: '2026-09-01', fecha_hasta: null,
+    filtro_area: 'AREA', filtro_subarea: 'HOGAR', filtro_canalidad: 'DIGITAL', filtro_jefe: 'JEFE A',
+    filtro_canal: 'DIGITAL', filtro_empleado_id: 12, filtro_legajo: null, filtro_lider: 'LIDER A'
+  });
+});
+
+test('AC rejects invalid inputs and exposes session, RPC and response errors', async () => {
+  for (const body of [{ ...filtros, filtro_agente: 'UNSUPPORTED' },
+    { ...filtros, filtro_empleado_id: 1, filtro_legajo: 'U1' },
+    { ...filtros, filtro_jefe: 42 }, { ...filtros, fecha_hasta: '2026-08-01' }]) {
+    calls = [];
+    assert.equal((await post(body, '0', '', '/kpis/ac')).status, 400);
+    assert.equal(calls.length, 0);
+  }
+  assert.equal((await post(filtros, '', '', '/kpis/ac')).status, 401);
+  result = { data: null, error: { code: 'P0001', message: 'Rango de fechas no valido.' } };
+  const error = await post(filtros, '0', '', '/kpis/ac');
+  assert.equal(error.status, 400);
+  assert.equal((await error.json()).error, 'Rango de fechas no valido.');
+  result = { data: { periodo: {}, general: {} }, error: null };
+  assert.equal((await post(filtros, '0', '', '/kpis/ac')).status, 502);
+  result = { data: { periodo: { desde: filtros.fecha_desde, hasta: '2026-09-30' }, general: {}, subareas: [] }, error: null };
+  assert.equal((await post(filtros, '0', '', '/kpis/ac')).status, 200);
+});
+
 test('unified productivity forwards all eleven RPC arguments and preserves the mixed hierarchy', async () => {
   const data = { periodo: { desde: '2026-09-01', hasta: '2026-09-01' },
     general: { telefonico: { atendidas: 1 }, digital: { total_casos_gxh: 2 } },

@@ -97,7 +97,8 @@ function registrarConsultaKpi(ruta, rpc, nombre, validarRespuesta, extras = {}, 
   const esNps = rpc.startsWith('consultar_nps');
   const esFcr = rpc.startsWith('consultar_fcr_');
   const esProductividadUnificada = rpc === 'consultar_productividad';
-  const admiteOrganizacion = esNps || esFcr || esProductividadUnificada;
+  const esAc = rpc === 'consultar_ac';
+  const admiteOrganizacion = esNps || esFcr || esProductividadUnificada || esAc;
   router.post(ruta, async (req, res) => {
     const contexto = contextoKpi(req.user);
     if (!contexto) {
@@ -123,7 +124,7 @@ function registrarConsultaKpi(ruta, rpc, nombre, validarRespuesta, extras = {}, 
       || Object.entries(extras).some(([campo, valido]) => filtros[campo] != null && !valido(filtros[campo]))) {
       return res.status(400).json({ error: `Los filtros de ${nombre} no son validos.` });
     }
-    if (admiteOrganizacion && filtros.filtro_empleado_id == null && filtros.filtro_lider_sin_asignar !== true
+    if (admiteOrganizacion && !esAc && filtros.filtro_empleado_id == null && filtros.filtro_lider_sin_asignar !== true
       && !['servicio', 'filtro_area', 'filtro_subarea', 'filtro_canalidad', 'filtro_jefe',
         'filtro_lider', 'filtro_legajo', 'filtro_agente', 'filtro_canal']
         .some(campo => typeof filtros[campo] === 'string' && filtros[campo].trim())) {
@@ -141,7 +142,7 @@ function registrarConsultaKpi(ruta, rpc, nombre, validarRespuesta, extras = {}, 
     };
     for (const campo of Object.keys(extras)) {
       const valor = typeof filtros[campo] === 'string' ? filtros[campo].trim() || null : filtros[campo];
-      if (valor != null || esProductividadUnificada) parametros[campo] = valor ?? null;
+      if (valor != null || esProductividadUnificada || esAc) parametros[campo] = valor ?? null;
     }
     let claveCache;
     let entradaCache;
@@ -363,6 +364,9 @@ registrarConsultaKpi('/kpis/productividad', 'consultar_cxh', 'productividad',
 const filtrosOrganizacion = {
   filtro_area: textoKpi, filtro_subarea: textoKpi, filtro_canalidad: textoKpi, filtro_jefe: textoKpi
 };
+registrarConsultaKpi('/kpis/ac', 'consultar_ac', 'AC',
+  data => esObjeto(data.general) && Array.isArray(data.subareas),
+  filtrosOrganizacion, 'filtro_servicio');
 registrarConsultaKpi('/kpis/productividad/unificada', 'consultar_productividad', 'productividad',
   data => esObjeto(data.general) && Array.isArray(data.subareas), filtrosOrganizacion);
 registrarConsultaKpi('/kpis/nps', 'consultar_nps', 'NPS',
