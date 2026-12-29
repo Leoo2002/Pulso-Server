@@ -14,8 +14,10 @@ const {
 const { createTicketeraCase } = require('../services/ticketera-create.service');
 const { optimizeImage, ImageValidationError } = require('../utils/optimize-image');
 const { recordRejectedFile, recordUploadError } = require('../utils/upload-security-context');
+const { monitorTicketeraText } = require('../middlewares/security-validation.middleware');
 const { validateDegraClassification } = require('../utils/degra-classification');
 const { streamStorageObject } = require('../utils/stream-storage-object');
+const { imageUploadQueue, withImageUpload, imageRequestContext } = require('../middlewares/image-upload-queue');
 
 router.use(['/crearTicketeraTicket', '/crearIT', '/actualizarEstadoTicketera', '/lideresTck'],
   requireTicketeraAccess('ONBOARDING'));
@@ -105,7 +107,8 @@ const upload = multer({
     const permitidos = [
       'image/jpeg',
       'image/png',
-      'image/webp'
+      'image/webp',
+      'application/octet-stream'
     ];
 
     if (!permitidos.includes(file.mimetype)) {
@@ -291,7 +294,7 @@ function receiveCreationImages(req, res, next) {
   });
 }
 
-router.post('/crearTicketera', receiveCreationImages, async (req, res) => {
+router.post('/crearTicketera', imageUploadQueue, receiveCreationImages, withImageUpload(async (req, res) => {
   const service = typeof req.body?.servicio === 'string' ? req.body.servicio.trim().toUpperCase() : '';
   const serviceAliases = { IT: 'IT', ITRACKER: 'IT', ONBO: 'ONBOARDING', 'ABONO/DEGRA': 'DEGRA' };
   const normalizedService = serviceAliases[service] || service;
@@ -314,11 +317,13 @@ router.post('/crearTicketera', receiveCreationImages, async (req, res) => {
   }
   const validationError = validateCreatePayload(normalizedService, ticket);
   if (validationError) return res.status(400).json({ error: validationError });
+  monitorTicketeraText(res, ticket);
 
   try {
     const files = req.files || [];
-    if (['IT', 'VENTAS'].includes(normalizedService)
-      && files.some((file) => !['image/jpeg', 'image/png'].includes(file.mimetype))) {
+    const restrictedImageTypes = ['IT', 'VENTAS'].includes(normalizedService);
+    const jpegPng = ['image/jpeg', 'image/png'];
+    if (restrictedImageTypes && files.some((file) => ![...jpegPng, 'application/octet-stream'].includes(file.mimetype))) {
       return res.status(400).json({ error: 'ITracker y Ventas solo admiten imagenes JPG o PNG.' });
     }
     if (normalizedService === 'IT'
@@ -326,7 +331,12 @@ router.post('/crearTicketera', receiveCreationImages, async (req, res) => {
       return res.status(400).json({ error: 'El total de imagenes de ITracker no puede superar 5 MB.' });
     }
     req.initialImages = [];
-    for (const file of files) req.initialImages.push(await optimizeImage(file));
+    for (const file of files) {
+      req.initialImages.push(await optimizeImage(file, {
+        allowedInputTypes: restrictedImageTypes ? jpegPng : undefined,
+        requestContext: imageRequestContext(req)
+      }));
+    }
     const result = await createTicketeraCase(normalizedService, ticket, creatorEmail);
     if (files.length) {
       req.createdTicket = result;
@@ -347,7 +357,7 @@ router.post('/crearTicketera', receiveCreationImages, async (req, res) => {
       ...(statusCode === 400 ? { detalle: error.message } : {})
     });
   }
-});
+}));
 
 // Crear un ticket de la ticketera
 router.post('/crearTicketeraTicket', async (req, res) => {
@@ -358,6 +368,7 @@ router.post('/crearTicketeraTicket', async (req, res) => {
       error: 'Los datos del ticket son obligatorios.'
     });
   }
+  monitorTicketeraText(res, ticket);
 
   try {
     const result = await createTicketeraCase(
@@ -385,7 +396,6 @@ router.post('/crearTicketeraTicketVentas', async (req, res) => {
   if (!creatorEmail) {
     return res.status(401).json({ error: 'No se pudo identificar al usuario autenticado.' });
   }
-
   const requiredFields = [
     'usuario_teco',
     'nombre',
@@ -435,6 +445,7 @@ router.post('/crearTicketeraTicketVentas', async (req, res) => {
       error: 'Revisá el formato o el largo de los datos del ticket de Ventas.'
     });
   }
+  monitorTicketeraText(res, ticket);
 
   try {
     const result = await createTicketeraCase('VENTAS', ticket, creatorEmail);
@@ -529,6 +540,7 @@ router.post('/crearIT', async (req, res) => {
       error: 'Los datos del IT son obligatorios.'
     });
   }
+  monitorTicketeraText(res, it, 'it');
 
   try {
     const result = await createTicketeraCase(
@@ -566,7 +578,7 @@ router.patch('/actualizarEstadoTicketera', requireTicketeraCase('ONBOARDING'), a
       error: 'La observación es obligatoria y no puede superar los 500 caracteres.'
     });
   }
-
+  monitorTicketeraText(res, observacion, 'observacion', 'update');
   try {
     const { data, error } = await supabase.rpc('actualizar_estado_ticketera', {
       p_caso_id: casoId,
@@ -634,14 +646,15 @@ router.patch('/actualizarEstadoTicketeraVentas', requireTicketeraCase('VENTAS'),
   if (!email) {
     return res.status(401).json({ error: 'No se pudo identificar al usuario autenticado.' });
   }
+  if (numeroIt && (!estado || !observacion)) {
+    return res.status(400).json({
+      error: 'Para cargar el número de IT, indicá un estado y una observación.'
+    });
+  }
+  if (observacion) monitorTicketeraText(res, observacion, 'observacion', 'update');
 
   try {
     if (numeroIt) {
-      if (!estado || !observacion) {
-        return res.status(400).json({
-          error: 'Para cargar el número de IT, indicá un estado y una observación.'
-        });
-      }
       const { data, error } = await supabase.rpc('actualizar_estado_ticketera', {
         p_caso_id: casoId,
         p_estado: estado,

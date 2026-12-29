@@ -211,6 +211,26 @@ test('lists Onboarding alerts with the database service name', async () => {
   });
 });
 
+test('reprocesses an allowed MIME mismatch when creating an operational alert', async () => {
+  tools = [{ nombre: 'TICKETERA_VENTAS' }];
+  rpcResult = { data: {
+    id: 9, titulo_aviso: 'Aviso', tipo_severidad: 'Alta', comentario: 'Detalle',
+    servicio: 'VENTAS', servicios: ['VENTAS'], imagen_url: 'stored-image', fecha_creacion: '2026-10-27T12:00:00Z'
+  }, error: null };
+  uploadedFiles = [];
+  const marker = Buffer.from('PULSO_TEST_TRAILING_PAYLOAD');
+  const jpeg = await sharp({
+    create: { width: 10, height: 12, channels: 3, background: 'white' }
+  }).jpeg().toBuffer();
+  const response = await post({
+    servicio: 'VENTAS', titulo_aviso: 'Aviso', tipo_severidad: 'Alta', comentario: 'Detalle'
+  }, 5, { name: 'aviso.png', type: 'application/octet-stream', contents: Buffer.concat([jpeg, marker]) });
+  assert.equal(response.status, 201);
+  assert.equal(uploadedFiles.length, 1);
+  assert.equal(uploadedFiles[0].buffer.includes(marker), false);
+  assert.equal(`image/${(await sharp(uploadedFiles[0].buffer).metadata()).format}`, uploadedFiles[0].options.contentType);
+});
+
 test('creates a validated alert only for management profiles', async () => {
   tools = [
     { nombre: 'TICKETERA_ABONO_DEGRA' },

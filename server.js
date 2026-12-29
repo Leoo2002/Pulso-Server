@@ -9,9 +9,9 @@ const compression = require("compression");
 const corsOptions = require('./src/config/cors');
 
 // Importar middlewares
-const jwtValidationMiddleware = require('./src/middlewares/jwt-validation');
 const { globalLimiter, authLimiter, apiLimiter, heavyLimiter } = require('./src/middlewares/rate-limit');
-const { logSecurityEvents, validateQueryParams, validateRequestBody } = require('./src/middlewares/security-validation.middleware');
+const { logSecurityEvents } = require('./src/middlewares/security-validation.middleware');
+const registerRequestValidation = require('./src/middlewares/request-validation');
 
 // Importar servicios de histórico de guardia (legacy - funcionan correctamente)
 const { 
@@ -53,8 +53,6 @@ app.use(express.json({ limit: '10kb' }));
 // 🔐 MIDDLEWARES DE SEGURIDAD (XSS + SQL Injection)
 // ────────────────────────────────────────────────────────────────────────────
 app.use(logSecurityEvents);           // Log de eventos de seguridad
-app.use(validateQueryParams);         // Valida parámetros de URL
-app.use(validateRequestBody);         // Valida campos de texto en body
 
 // ─── Rate Limiting ──────────────────────────────────────────────────────────
 // Se aplica antes del JWT para frenar peticiones abusivas lo más temprano posible.
@@ -77,6 +75,9 @@ app.use('/api/cargarProgra', heavyLimiter);
 app.use('/api/produDiaria', heavyLimiter);
 app.use('/api/kpi', heavyLimiter);
 
+// Autenticar las rutas protegidas antes de validar sus parámetros y cuerpo.
+registerRequestValidation(app);
+
 // ────────────────────────────────────────────────────────────────────────────
 
 // Iniciar servidor
@@ -96,13 +97,9 @@ app.use('/auth/login', authRoutes);
 app.use('/auth/logout', authRoutes);
 app.use('/auth/acceso-especial', authRoutes);
 
-// Middleware de validación JWT - solo para rutas protegidas
-app.use('/api', jwtValidationMiddleware);
 const { requireTicketeraAccess, sendTicketeraAccess, sendTicketeraPolicy } = require('./src/middlewares/ticketera-access');
 app.get('/api/ticketera/acceso', requireTicketeraAccess(), sendTicketeraAccess);
 app.get('/api/ticketera/permisos', requireTicketeraAccess(), sendTicketeraPolicy);
-app.use('/auth/validar-acceso', jwtValidationMiddleware);
-app.use('/auth/recargar-storage', jwtValidationMiddleware);
 
 // Registrar rutas protegidas modularizadas (requieren JWT)
 app.use('/auth', authRoutes);

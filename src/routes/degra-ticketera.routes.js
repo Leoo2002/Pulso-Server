@@ -5,6 +5,7 @@ const {
 } = require('../utils/ticket-access');
 const { requireTicketeraAccess, normalizeTicketera } = require('../middlewares/ticketera-access');
 const { createTicketeraCase } = require('../services/ticketera-create.service');
+const { monitorTicketeraText } = require('../middlewares/security-validation.middleware');
 const { validateDegraClassification } = require('../utils/degra-classification');
 const router = express.Router();
 const ALLOWED_STATUSES = new Set([
@@ -117,6 +118,7 @@ router.post('/crearTicketeraTicketDegra', requireDegraTool, async (req, res) => 
   if (normalized.error) return res.status(400).json({ error: normalized.error });
 
   const creatorEmail = req.user.email.trim();
+  monitorTicketeraText(res, normalized.ticket);
   try {
     const result = await createTicketeraCase('DEGRA', {
       ...normalized.ticket,
@@ -250,6 +252,7 @@ router.patch('/actualizarEstadoTicketeraDegra', requireDegraTool, async (req, re
     if (caseError) throw caseError;
     if (!caso) return res.status(404).json({ error: 'El caso no existe o no pertenece a la ticketera de Degra.' });
 
+    monitorTicketeraText(res, observacion, 'observacion', 'update');
     const { data, error } = await supabase.rpc('actualizar_estado_ticketera', {
       p_caso_id: casoId,
       p_estado: estado,

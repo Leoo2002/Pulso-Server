@@ -137,23 +137,15 @@ const validateInput = {
 
     // Detectar patrones de inyección si no se permite HTML
     if (!allowHtml) {
-      const htmlMatch = this._findHtmlPattern(sanitizedText);
-      if (htmlMatch) {
+      const match = this.findSuspiciousPattern(sanitizedText);
+      if (match) {
         return {
           isValid: false,
           value: null,
-          error: `${fieldName} contiene caracteres o patrones no permitidos`,
-          securityMatch: htmlMatch
-        };
-      }
-
-      const sqlMatch = this._findSqlPattern(sanitizedText);
-      if (sqlMatch) {
-        return {
-          isValid: false,
-          value: null,
-          error: `${fieldName} contiene patrones sospechosos de inyección`,
-          securityMatch: sqlMatch
+          error: match.type === 'SQL'
+            ? `${fieldName} contiene patrones sospechosos de inyección`
+            : `${fieldName} contiene caracteres o patrones no permitidos`,
+          securityMatch: match
         };
       }
     }
@@ -163,6 +155,10 @@ const validateInput = {
       value: sanitizedText,
       error: null
     };
+  },
+
+  findSuspiciousPattern(text) {
+    return this._findHtmlPattern(text) || this._findSqlPattern(text);
   },
 
   /**

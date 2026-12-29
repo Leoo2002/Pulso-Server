@@ -7,6 +7,7 @@ const { loadTicketeraAccess } = require('../middlewares/ticketera-access');
 const { optimizeImage, ImageValidationError } = require('../utils/optimize-image');
 const { recordRejectedFile, recordUploadError } = require('../utils/upload-security-context');
 const { streamStorageObject } = require('../utils/stream-storage-object');
+const { imageUploadQueue, withImageUpload, imageRequestContext } = require('../middlewares/image-upload-queue');
 
 const router = express.Router();
 const IMAGE_BUCKET = 'ticketera-imagenes';
@@ -31,7 +32,7 @@ const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 5 * 1024 * 1024, files: 1 },
   fileFilter: (req, file, callback) => {
-    if (!IMAGE_EXTENSIONS[file.mimetype]) {
+    if (!IMAGE_EXTENSIONS[file.mimetype] && file.mimetype !== 'application/octet-stream') {
       recordRejectedFile(req, file);
       return callback(new Error('Solo se permiten imágenes JPEG, PNG o WebP.'));
     }
@@ -257,7 +258,7 @@ router.get('/alertas-operativas/:id/imagen', requireServiceAccess, async (req, r
   }
 });
 
-router.post('/alertas-operativas', receiveAlertImage, requireServiceAccess, async (req, res) => {
+router.post('/alertas-operativas', imageUploadQueue, receiveAlertImage, requireServiceAccess, withImageUpload(async (req, res) => {
   if (!ticketPermissions(req.user).createAlert) {
     return res.status(403).json({ error: 'Solo los perfiles de gestión pueden cargar alertas operativas.' });
   }
@@ -266,7 +267,7 @@ router.post('/alertas-operativas', receiveAlertImage, requireServiceAccess, asyn
 
   let uploadedImagePath = null;
   try {
-    const image = req.file ? await optimizeImage(req.file) : null;
+    const image = req.file ? await optimizeImage(req.file, { requestContext: imageRequestContext(req) }) : null;
     const imagePath = image
       ? `alertas-operativas/${req.operationalAlertServices[0].toLocaleLowerCase('es')}/${randomUUID()}${image.extension}`
       : null;
@@ -320,7 +321,7 @@ router.post('/alertas-operativas', receiveAlertImage, requireServiceAccess, asyn
     }
     return res.status(500).json({ error: 'Error interno del servidor.' });
   }
-});
+}));
 
 router.delete('/alertas-operativas/:id', requireServiceAccess, async (req, res) => {
   if (!ticketPermissions(req.user).deleteAlert) {

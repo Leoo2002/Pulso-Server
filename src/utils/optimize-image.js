@@ -7,6 +7,7 @@ const FORMATS = {
   png: { contentType: 'image/png', extension: '.png' },
   webp: { contentType: 'image/webp', extension: '.webp' }
 };
+const ALLOWED_INPUT_TYPES = [...Object.values(FORMATS).map(format => format.contentType), 'application/octet-stream'];
 
 class ImageValidationError extends Error {
   constructor(message) {
@@ -15,15 +16,18 @@ class ImageValidationError extends Error {
   }
 }
 
-async function optimizeImage(file) {
+async function optimizeImage(file, { allowedInputTypes = ALLOWED_INPUT_TYPES, requestContext = {} } = {}) {
   let metadata;
   let pixels;
   try {
+    if (!ALLOWED_INPUT_TYPES.includes(file.mimetype)) {
+      throw new ImageValidationError('El tipo declarado de la imagen no está permitido.');
+    }
     const image = sharp(file.buffer, INPUT_OPTIONS);
     metadata = await image.metadata();
     const format = FORMATS[metadata.format];
-    if (!format || format.contentType !== file.mimetype) {
-      throw new ImageValidationError('El contenido de la imagen no coincide con su formato declarado.');
+    if (!format || !allowedInputTypes.includes(format.contentType)) {
+      throw new ImageValidationError('El formato real de la imagen no está permitido.');
     }
     if ((metadata.pages || 1) !== 1) {
       throw new ImageValidationError('Solo se permiten imágenes estáticas, sin animación.');
@@ -71,15 +75,14 @@ async function optimizeImage(file) {
         format = FORMATS[metadata.format];
       }
     }
+  }
 
-    // Only reuse an original that already meets the size, orientation and metadata policy.
-    const canKeepOriginal = metadata.width <= MAX_DIMENSION && metadata.height <= MAX_DIMENSION
-      && !metadata.orientation && !metadata.exif && !metadata.icc
-      && !metadata.iptc && !metadata.xmp && !metadata.hasProfile && !metadata.comments?.length;
-    if (canKeepOriginal && file.buffer.length <= buffer.length) {
-      buffer = file.buffer;
-      format = FORMATS[metadata.format];
-    }
+  if (FORMATS[metadata.format].contentType !== file.mimetype) {
+    console.warn('La imagen reprocesada tiene un formato diferente al declarado.', JSON.stringify({
+      ...requestContext,
+      tipo_declarado: file.mimetype,
+      formato_detectado: metadata.format
+    }));
   }
 
   const originalName = file.originalname.replace(/[\\/]/g, '_');

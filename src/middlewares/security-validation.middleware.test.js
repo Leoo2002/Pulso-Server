@@ -6,6 +6,7 @@ const jwt = require('jsonwebtoken');
 
 process.env.JWT_SECRET = 'security-logging-test-secret';
 process.env.MAIL_ALERTS_ENABLED = 'false';
+process.env.ALERT_COOLDOWN_MINUTES = '5';
 process.env.SLACK_WEBHOOK_URL = '';
 process.env.DISCORD_WEBHOOK_URL = '';
 const databasePath = require.resolve('../config/database');
@@ -26,9 +27,9 @@ else delete require.cache[databasePath];
 if (originalService) require.cache[servicePath] = originalService;
 else delete require.cache[servicePath];
 
-const jwtValidation = require('./jwt-validation');
 const authMiddleware = require('./auth');
-const { logSecurityEvents, validateRequestBody, validateQueryParams } = require('./security-validation.middleware');
+const { logSecurityEvents, monitorTicketeraText, validateRequestBody, validateQueryParams } = require('./security-validation.middleware');
+const registerRequestValidation = require('./request-validation');
 const { requireTicketeraAccess } = require('./ticketera-access');
 
 let server;
@@ -37,13 +38,20 @@ before(async () => {
   const app = express();
   app.set('trust proxy', true);
   app.use(cookieParser(), express.json(), logSecurityEvents);
+  registerRequestValidation(app);
   app.post('/validation-body', validateRequestBody, (_req, res) => res.json({ ok: true }));
   app.get('/validation-query', validateQueryParams, (_req, res) => res.json({ ok: true }));
-  app.use('/api', jwtValidation);
-  app.use('/auth/recargar-storage', jwtValidation);
-  app.use('/auth/validar-acceso', jwtValidation);
   app.use('/auth', authRoutes);
   app.get('/api/protected', (req, res) => res.json({ ok: true }));
+  app.patch('/api/actualizarEstadoTicketeraVentas', (req, res) => {
+    monitorTicketeraText(res, req.body.observacion, 'observacion', 'update');
+    res.json({ ok: true });
+  });
+  app.get('/api/validation', (_req, res) => res.json({ ok: true }));
+  app.post('/api/review', (req, res) => {
+    monitorTicketeraText(res, req.body.ticket);
+    res.status(201).json({ ok: true });
+  });
   app.get('/api/ticketera/:ticketera', (req, res, next) =>
     requireTicketeraAccess(req.params.ticketera)(req, res, next),
   (req, res) => res.json({ ok: true }));
@@ -83,7 +91,7 @@ function event(result) {
 }
 
 function evidenceValue(email) {
-  const match = email.html.match(/valor_hex&quot;: &quot;([0-9a-f]*)&quot;/);
+  const match = email.html.match(/>Valor en hexadecimal<\/td>\s*<td[^>]*>([0-9a-f]*)<\/td>/);
   assert.ok(match, 'Expected hexadecimal evidence in email');
   return Buffer.from(match[1], 'hex').toString('utf8');
 }
@@ -148,10 +156,12 @@ test('JWT validation cannot be bypassed through mounted root or public-looking p
 });
 
 test('valid tokens without the required role still receive 403', async () => {
-  const token = jwt.sign({ sub: 'user', rango: 2 }, process.env.JWT_SECRET, { expiresIn: '1h' });
+  const token = jwt.sign({ sub: 'user', email: 'role@example.com', rango: 2 }, process.env.JWT_SECRET, { expiresIn: '1h' });
   const result = await request('/role', token);
   assert.equal(result.status, 403);
   assert.deepEqual(result.body, { error: 'Acceso denegado: permiso insuficiente' });
+  assert.match(event(result), /role@example\.com/);
+  assert.match(event(result), /Autenticado/);
 });
 
 test('generic token errors are not assumed to be expired', async () => {
@@ -245,10 +255,10 @@ test('security notifications are suppressed locally and emails include a copy in
     });
     assert.equal(bodyResponse.status, 400);
     assert.equal(emails.length, 3);
-    assert.match(emails[2].html, /entrada_rechazada/);
+    assert.match(emails[2].html, /Entrada rechazada/);
     assert.match(emails[2].html, /observacion/);
     assert.equal(evidenceValue(emails[2]), '<script>alert("x")</script>');
-    assert.match(emails[2].html, /coincidencia_hex/);
+    assert.match(emails[2].html, /Coincidencia en hexadecimal/);
     assert.match(emails[2].html, /HTML\/JavaScript/);
     assert.match(emails[2].html, /&lt;img src=x onerror=alert\(1\)&gt;/);
     assert.doesNotMatch(emails[2].html, /script&gt;alert|<script>|<img src=x|secret-password/);
@@ -277,8 +287,7 @@ test('security notifications are suppressed locally and emails include a copy in
     });
     assert.equal(longQuery.status, 400);
     assert.equal(emails.length, 6);
-    assert.match(emails[5].html, /valor_truncado&#39;|valor_truncado&quot;/);
-    assert.match(emails[5].html, /: true/);
+    assert.match(emails[5].html, />Valor truncado<\/td>\s*<td[^>]*>Sí<\/td>/);
     assert.equal(evidenceValue(emails[5]), '<' + 'a'.repeat(999));
 
     const unsafeResponse = await fetch(`${base}/validation-body`, {
@@ -298,7 +307,81 @@ test('security notifications are suppressed locally and emails include a copy in
     assert.equal(unicodeQuery.status, 400);
     assert.equal(emails.length, 8);
     assert.equal(evidenceValue(emails[7]), '<' + 'a'.repeat(998));
-    assert.match(emails[7].html, /valor_truncado&quot;: true/);
+    assert.match(emails[7].html, />Valor truncado<\/td>\s*<td[^>]*>Sí<\/td>/);
+
+    const realNow = Date.now;
+    const initialNow = realNow();
+    try {
+      Date.now = () => initialNow;
+      const anonymous = () => fetch(`${base}/notification/xss`, {
+        headers: { 'X-Forwarded-For': '192.0.2.7' }
+      });
+      assert.equal((await anonymous()).status, 400);
+      assert.equal(emails.length, 9);
+      Date.now = () => initialNow + 299999;
+      assert.equal((await anonymous()).status, 400);
+      assert.equal(emails.length, 9);
+      Date.now = () => initialNow + 300000;
+      assert.equal((await anonymous()).status, 400);
+      assert.equal(emails.length, 10);
+    } finally {
+      Date.now = realNow;
+    }
+
+    const claims = {
+      sub: 'verified-user', email: 'verified@example.com', name: 'Usuario Verificado',
+      rol: 'Agente', rango: 0, segmento: ['VENTAS']
+    };
+    const token = jwt.sign(claims, process.env.JWT_SECRET, { expiresIn: '1h' });
+    const forged = jwt.sign({ ...claims, email: 'forged@example.com' }, 'wrong-secret', { expiresIn: '1h' });
+    for (const invalidToken of [null, forged]) {
+      for (const [path, options] of [
+        ['/api/validation?dato=%3Cunsafe%3E', {}],
+        ['/api/actualizarEstadoTicketeraVentas', {
+          method: 'PATCH',
+          body: JSON.stringify({ observacion: 'SELECT 1' })
+        }]
+      ]) {
+        const response = await fetch(`${base}${path}`, {
+          ...options,
+          headers: {
+            'Content-Type': 'application/json',
+            ...(invalidToken ? { Cookie: `login-jwt=${invalidToken}` } : {})
+          }
+        });
+        assert.equal(response.status, 401);
+        assert.equal(emails.length, 10);
+      }
+    }
+
+    const body = await fetch(`${base}/api/actualizarEstadoTicketeraVentas`, {
+      method: 'PATCH',
+      headers: { Cookie: `login-jwt=${token}`, 'Content-Type': 'application/json', 'X-Forwarded-For': '192.0.2.31' },
+      body: JSON.stringify({ observacion: 'SELECT 1' })
+    });
+    assert.equal(body.status, 200);
+    assert.deepEqual(await body.json(), { ok: true });
+    const query = await fetch(`${base}/api/validation?dato=%3Cunsafe%3E`, {
+      headers: { Cookie: `login-jwt=${token}`, 'X-Forwarded-For': '192.0.2.32' }
+    });
+    assert.equal(query.status, 400);
+    const review = await fetch(`${base}/api/review`, {
+      method: 'POST',
+      headers: { Cookie: `login-jwt=${token}`, 'Content-Type': 'application/json', 'X-Forwarded-For': '192.0.2.33' },
+      body: JSON.stringify({ ticket: { comentario: 'SELECT 1' } })
+    });
+    assert.equal(review.status, 201);
+    assert.equal(emails.length, 13);
+    for (const email of emails.slice(10)) {
+      for (const value of ['verified-user', 'verified@example.com', 'Usuario Verificado', 'Agente', 'VENTAS', 'Autenticada']) {
+        assert.ok(email.html.includes(value), `Missing ${value} in notification`);
+      }
+      assert.match(email.html, />Rango<\/td>\s*<td[^>]*>0<\/td>/);
+      assert.doesNotMatch(email.html, /forged@example\.com|No autenticado|Sin sesión/);
+    }
+    assert.match(emails[12].subject, /Revisión informativa/);
+    assert.match(emails[10].html, /La actualización del ticket se realizó/);
+    assert.doesNotMatch(emails[10].html, /El ticket fue creado/);
   } finally {
     nodemailer.createTransport = originalCreateTransport;
     for (const [key, value] of Object.entries(savedEnv)) {

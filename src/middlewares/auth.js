@@ -28,6 +28,7 @@ function authMiddleware(rolesPermitidos = []) {
         return res.status(401).json({ error: "Token inválido o expirado" });
       }
 
+      req.user = decoded;
       const rango = decoded.rango === null || decoded.rango === undefined || String(decoded.rango).trim() === ''
         ? NaN
         : Number(decoded.rango);
@@ -37,8 +38,6 @@ function authMiddleware(rolesPermitidos = []) {
         return res.status(403).json({ error: "Acceso denegado: permiso insuficiente" });
       }
       
-      req.user = decoded;
-
       next();
     });
   };

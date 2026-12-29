@@ -104,6 +104,7 @@ require.cache[databasePath] = {
   } }
 };
 const { requireTicketeraAccess, sendTicketeraAccess, sendTicketeraPolicy, normalizeTicketera } = require('./ticketera-access');
+const { validateRequestBody } = require('./security-validation.middleware');
 const tickets = require('../routes/tickets.routes');
 const ticketera = require('../routes/ticketera.routes');
 const degra = require('../routes/degra-ticketera.routes');
@@ -116,6 +117,7 @@ else delete require.cache[databasePath];
 
 let server;
 let base;
+let textReviews;
 before(async () => {
   const app = express();
   app.use(express.json(), cookieParser());
@@ -132,6 +134,14 @@ before(async () => {
   app.get('/unrelated', (_req, res) => res.json({ ok: true }));
   app.get('/allowed/:ticketera', (req, res, next) =>
     requireTicketeraAccess(req.params.ticketera)(req, res, next), (_req, res) => res.json({ ok: true }));
+  app.use('/api', validateRequestBody, (req, res, next) => {
+    const json = res.json;
+    res.json = function(body) {
+      if (res.locals.ticketTextReview) textReviews.push(res.locals.ticketTextReview);
+      return json.call(this, body);
+    };
+    next();
+  }, ticketera, degra);
   app.use('/auth', auth);
   app.use(analytics, tickets, alerts, ticketera, degra, nomina);
   // Detect accidental router-wide authorization on unrelated routes.
@@ -146,6 +156,7 @@ beforeEach(() => {
   tools = [];
   toolsError = null;
   calls = [];
+  textReviews = [];
   caseType = 'ONBOARDING';
   caseError = null;
   createResult = { ok: true, caso_id: 23, id_tck: 'ONB-23', tipo_reg: 'ITRACKER', tipo_ticketera: 3 };
@@ -700,6 +711,33 @@ test('allows leaders to update only authorized Ventas cases', async () => {
   })).status, 403);
 });
 
+test('allows monitored free text on ticket status updates without weakening length or permission checks', async () => {
+  for (const [path, type, tool, estado] of [
+    ['/api/actualizarEstadoTicketera', 3, { id_herramienta: 10, nombre: 'TICKETERA_ONBOARDING' }, 'Resuelto'],
+    ['/api/actualizarEstadoTicketeraVentas', 2, { id_herramienta: 11, nombre: 'TICKETERA_VENTAS' }, 'Cerrado OK'],
+    ['/api/actualizarEstadoTicketeraDegra', 4, { id_herramienta: 12, nombre: 'TICKETERA_ABONO_DEGRA' }, 'Resuelto']
+  ]) {
+    tools = [tool];
+    caseType = type;
+    deleteCase = { id: 23, tipo_reg: 'TICKET' };
+    calls = [];
+    textReviews = [];
+    const body = { caso_id: 23, estado, observacion: 'Revisar SELECT 1' };
+    const response = await request(path, { range: 5, method: 'PATCH', body });
+    assert.equal(response.status, 200, path);
+    assert.equal(calls.at(-1).params.p_observacion, body.observacion);
+    assert.equal(textReviews.length, 1);
+    assert.equal(textReviews[0].coincidencias[0].valor_hex, Buffer.from(body.observacion).toString('hex'));
+
+    calls = [];
+    assert.equal((await request(path, { range: 5, method: 'PATCH',
+      body: { ...body, observacion: 'a'.repeat(501) } })).status, 400);
+    assert.equal(calls.length, 0);
+    assert.equal((await request(path, { range: 0, method: 'PATCH', body })).status, 403);
+    assert.equal(calls.length, 0);
+  }
+});
+
 test('agents cannot list with default, general filters, wildcard or All on any listing route', async () => {
   tools = [
     { id_herramienta: 10, nombre: 'TICKETERA_ONBOARDING' },
@@ -798,13 +836,15 @@ test('agent searches cannot use JSON field names to retrieve the whole ticketera
       assert.deepEqual(signedPaths, []);
       const byValue = await request(`${path}p_busqueda=12345678`);
       assert.equal(byValue.status, 200);
-      assert.deepEqual((await byValue.json()).map((ticket) => ticket.id), [21]);
-      assert.deepEqual(signedPaths, ['matched.png']);
+      const tickets = await byValue.json();
+      assert.deepEqual(tickets.map((ticket) => ticket.id), [21]);
+      assert.deepEqual(tickets[0].imagenes, [{ ruta_archivo: 'matched.png' }]);
+      assert.deepEqual(signedPaths, []);
     }
   }
 });
 
-test('personal scope filters by JWT email before signing any case attachments', async () => {
+test('personal scope filters cases and their attachments by JWT email without signing images', async () => {
   for (const [service, id, tool] of [
     ['ONBOARDING', 3, { id_herramienta: 10, nombre: 'TICKETERA_ONBOARDING' }],
     ['VENTAS', 2, { id_herramienta: 11, nombre: 'TICKETERA_VENTAS' }],
@@ -818,12 +858,14 @@ test('personal scope filters by JWT email before signing any case attachments', 
     signedPaths = [];
     const response = await request(`/obtenerTickets?servicio=${service}&scope=mine&email=other@example.com`);
     assert.equal(response.status, 200);
-    assert.deepEqual((await response.json()).map((ticket) => ticket.id), [21]);
-    assert.deepEqual(signedPaths, ['mine.png']);
+    const tickets = await response.json();
+    assert.deepEqual(tickets.map((ticket) => ticket.id), [21]);
+    assert.deepEqual(tickets[0].imagenes, [{ ruta_archivo: 'mine.png' }]);
+    assert.deepEqual(signedPaths, []);
   }
 });
 
-test('rejects rows from another ticketera before signing attachments, including alternate listing routes', async () => {
+test('rejects rows from another ticketera without signing attachments, including alternate listing routes', async () => {
   tools = [{ id_herramienta: 11, nombre: 'TICKETERA_VENTAS' }];
   listResult = [{ id: 21, tipo_ticketera: 3, imagenes: [{ ruta_archivo: 'forbidden.png' }] }];
   for (const path of ['/obtenerTickets?servicio=VENTAS&p_busqueda=12345', '/obtenerTicketsVentas?p_busqueda=12345']) {

@@ -9,13 +9,15 @@ const {
 const { requireTicketeraAccess, hasTicketeraAccess, normalizeTicketera } = require('../middlewares/ticketera-access');
 const { optimizeImage, ImageValidationError } = require('../utils/optimize-image');
 const { recordRejectedFile, recordUploadError } = require('../utils/upload-security-context');
+const { monitorTicketeraText } = require('../middlewares/security-validation.middleware');
 const { streamStorageObject } = require('../utils/stream-storage-object');
+const { imageUploadQueue, withImageUpload, imageRequestContext } = require('../middlewares/image-upload-queue');
 
 const router = express.Router();
 const BUCKET = 'pulso-ticket-attachments';
 const PAGE_SIZE = 20;
 const MAX_FILE_SIZE = 5 * 1024 * 1024;
-const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'application/octet-stream']);
 const ALLOWED_STATUSES = new Set([
   'en_curso',
   'resuelto',
@@ -331,7 +333,7 @@ router.get('/tickets/:id', async (req, res) => {
   }
 });
 
-router.post('/tickets', uploadImages, async (req, res) => {
+router.post('/tickets', imageUploadQueue, uploadImages, withImageUpload(async (req, res) => {
   const { type, userCode, subject, category, priority, description } = req.body;
   const field = (key) => typeof req.body?.[key] === 'string' ? req.body[key].trim() : '';
   const normalized = {
@@ -402,6 +404,7 @@ router.post('/tickets', uploadImages, async (req, res) => {
 
   const requesterName = String(req.user.name || [req.user.given_name, req.user.family_name].filter(Boolean).join(' ') || '').trim();
   if (!requesterName) return res.status(400).json({ error: 'El token de acceso no contiene el nombre completo del usuario.' });
+  monitorTicketeraText(res, req.body);
   const uploadedPaths = [];
   const attachments = [];
 
@@ -417,8 +420,9 @@ router.post('/tickets', uploadImages, async (req, res) => {
       leader = data;
     }
 
+    const jpegPng = ['image/jpeg', 'image/png'];
     if (normalized.type === 'itracker') {
-      if ((req.files || []).some((file) => !['image/jpeg', 'image/png'].includes(file.mimetype))) {
+      if ((req.files || []).some((file) => ![...jpegPng, 'application/octet-stream'].includes(file.mimetype))) {
         return res.status(400).json({ error: 'iTracker solo admite imágenes JPG o PNG.' });
       }
       if ((req.files || []).reduce((total, file) => total + file.size, 0) > MAX_FILE_SIZE) {
@@ -429,7 +433,10 @@ router.post('/tickets', uploadImages, async (req, res) => {
     const ticketId = crypto.randomUUID();
     const optimizedImages = [];
     for (const file of req.files || []) {
-      optimizedImages.push(await optimizeImage(file));
+      optimizedImages.push(await optimizeImage(file, {
+        allowedInputTypes: normalized.type === 'itracker' ? jpegPng : undefined,
+        requestContext: imageRequestContext(req)
+      }));
     }
     for (const image of optimizedImages) {
       const path = `${ticketId}/${crypto.randomUUID()}${image.extension}`;
@@ -493,7 +500,7 @@ router.post('/tickets', uploadImages, async (req, res) => {
     console.error('Error al crear ticket:', error);
     res.status(500).json({ error: 'No se pudo crear el ticket. Inténtalo nuevamente.' });
   }
-});
+}));
 
 router.patch('/tickets/:id/state', async (req, res) => {
   if (!hasBackOfficeAccess(req.user)) {
@@ -507,6 +514,7 @@ router.patch('/tickets/:id/state', async (req, res) => {
   const observation = typeof req.body?.observation === 'string' ? req.body.observation.trim() : '';
   if (!ALLOWED_STATUSES.has(status)) return res.status(400).json({ error: 'Selecciona un estado válido.' });
   if (observation.length > 500) return res.status(400).json({ error: 'La observación no puede superar los 500 caracteres.' });
+  if (observation) monitorTicketeraText(res, observation, 'observation', 'update');
 
   try {
     const { data, error } = await supabase.from('support_tickets')

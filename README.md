@@ -284,19 +284,30 @@ Las nuevas cargas de alertas operativas, `/crearTicketera` y `/tickets`
 usan el mismo procesador `src/utils/optimize-image.js`, basado en `sharp`.
 No requiere migraciones ni cambios de buckets.
 
-- Decodifica el archivo real y comprueba que coincida con el MIME JPEG/PNG/WebP.
-  Rechaza archivos corruptos, animaciones y entradas de mas de 40 megapixeles
-  con un error 400 visible. Conserva los limites previos de bytes y permisos.
+- Detecta y decodifica el formato real JPEG/PNG/WebP, aunque difiera de otro
+  MIME declarado permitido o sea `application/octet-stream`. La diferencia se
+  registra como advertencia en el servidor con ruta y usuario del JWT, sin
+  nombre ni contenido del archivo y sin generar por si sola un correo de seguridad. ITracker y Ventas
+  mantienen la restriccion de JPEG/PNG tambien sobre el formato real. Rechaza
+  formatos no permitidos, archivos corruptos, animaciones y entradas de mas de
+  40 megapixeles con un error 400 visible. Conserva los limites de bytes y permisos.
 - Corrige orientacion EXIF, elimina metadatos y limita el lado mayor a 1920px,
   sin agrandar imagenes pequenas. Conserva la proporcion y transparencia.
-- Codifica WebP con calidad 82. Si supera el peso de entrada, compara tambien
-  una version limpia del formato de origen. Reutiliza el original unicamente
-  si es mas liviano y ya cumple dimensiones, orientacion y ausencia de metadatos.
+- Codifica siempre una nueva imagen WebP con calidad 82. Si supera el peso de
+  entrada, compara tambien una version reprocesada del formato de origen;
+  nunca reutiliza los bytes originales.
   La limpieza o reduccion obligatoria puede aumentar el peso en casos extremos;
   no se sacrifica legibilidad con recompresiones sucesivas para alcanzar un peso fijo.
 - Guarda una sola version; la extension, el MIME y el peso registrado corresponden
   al archivo almacenado. En `ticketera_imagenes`, `nombre_original` conserva el
   nombre enviado como referencia; `ruta_archivo` y `tipo_mime` identifican la salida.
+- Por proceso se admiten dos solicitudes multipart activas y cuatro en espera,
+  por hasta 15 segundos; al saturarse responde 503 con `Retry-After`. La plaza
+  se reserva antes de recibir archivos y se mantiene hasta terminar el trabajo,
+  incluso si el cliente se desconecta durante el procesamiento. Se registran
+  estado y tiempos; el limite no es compartido entre instancias.
+  Dos cargas simultaneas pueden ser exigentes para una instancia de 512 MB;
+  monitorear el uso real de memoria y ajustar el limite si es necesario.
 - Valida todos los adjuntos de una solicitud antes de subir el primero. Mantiene
   la limpieza de objetos y registros si falla la persistencia.
 
