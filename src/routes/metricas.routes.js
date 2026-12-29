@@ -83,6 +83,49 @@ router.get('/kpis/alcances', async (req, res) => {
 
 const textoKpi = valor => typeof valor === 'string' && valor.length <= 250;
 const enteroEntre = (min, max) => valor => Number.isInteger(valor) && valor >= min && valor <= max;
+const camposMultiplesKpi = [
+  'filtro_servicios', 'filtro_subareas', 'filtro_canalidades', 'filtro_lideres', 'filtro_jefes', 'filtro_agentes'
+];
+
+function filtrosMultiplesValidos(filtros, contexto) {
+  const listas = camposMultiplesKpi.slice(0, -1);
+  if (listas.some(campo => filtros[campo] != null && (!Array.isArray(filtros[campo])
+    || filtros[campo].some(valor => !textoKpi(valor) || !valor.trim())))) return false;
+  const agentes = filtros.filtro_agentes;
+  if (agentes != null && (!Array.isArray(agentes) || agentes.some(agente => {
+    if (!agente || typeof agente !== 'object' || Array.isArray(agente)
+      || Object.keys(agente).some(campo => !['tipo', 'valor', 'lider', 'jefe'].includes(campo))
+      || !['id', 'legajo', 'nombre'].includes(agente.tipo)
+      || !textoKpi(agente.valor) || !agente.valor.trim()
+      || !textoKpi(agente.lider) || !agente.lider.trim()
+      || (agente.jefe != null && !textoKpi(agente.jefe))
+      || (agente.tipo === 'nombre' && !agente.jefe?.trim())) return true;
+    return agente.tipo === 'id' && (!/^[1-9]\d*$/.test(agente.valor)
+      || Number(agente.valor) > 2147483647);
+  }))) return false;
+  if (['servicio', 'filtro_subarea', 'filtro_canalidad', 'filtro_lider', 'filtro_jefe',
+    'filtro_agente', 'filtro_legajo'].some(campo => typeof filtros[campo] === 'string' && filtros[campo].trim())
+    || filtros.filtro_empleado_id != null) return false;
+  if (contexto.restringido) {
+    const lider = contexto.lider?.trim().toUpperCase();
+    if (!lider || (filtros.filtro_lideres || []).some(valor => valor.trim().toUpperCase() !== lider)
+      || (agentes || []).some(agente => agente.lider.trim().toUpperCase() !== lider)) return false;
+  }
+  return true;
+}
+
+function parametrosMultiplesKpi(filtros, contexto) {
+  const parametros = {};
+  for (const campo of camposMultiplesKpi.slice(0, -1)) {
+    parametros[campo] = (filtros[campo] || []).map(valor => valor.trim());
+  }
+  if (contexto.restringido) parametros.filtro_lideres = [contexto.lider.trim()];
+  parametros.filtro_agentes = (filtros.filtro_agentes || []).map(agente => ({
+    tipo: agente.tipo, valor: agente.valor.trim(), lider: agente.lider.trim(),
+    ...(agente.jefe != null ? { jefe: agente.jefe.trim() } : {})
+  }));
+  return parametros;
+}
 
 function enviarJsonKpi(req, res, json) {
   res.vary('X-KPI-Formato');
@@ -108,8 +151,11 @@ function registrarConsultaKpi(ruta, rpc, nombre, validarRespuesta, extras = {}, 
       return res.status(req.user ? 403 : 401).json({ error: 'La sesion no permite consultar KPIs.' });
     }
     const filtros = req.body;
+    const multiple = admiteOrganizacion && filtros && typeof filtros === 'object'
+      && camposMultiplesKpi.some(campo => Object.hasOwn(filtros, campo));
     const campos = ['servicio', 'fecha_desde', 'fecha_hasta', 'filtro_canal',
-      'filtro_empleado_id', 'filtro_legajo', 'filtro_lider', ...Object.keys(extras)];
+      'filtro_empleado_id', 'filtro_legajo', 'filtro_lider', ...Object.keys(extras),
+      ...(admiteOrganizacion ? camposMultiplesKpi : [])];
     const fechaValida = valor => typeof valor === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(valor)
       && !Number.isNaN(Date.parse(valor)) && new Date(valor).toISOString().slice(0, 10) === valor;
     if (!filtros || typeof filtros !== 'object' || Array.isArray(filtros)
@@ -126,17 +172,22 @@ function registrarConsultaKpi(ruta, rpc, nombre, validarRespuesta, extras = {}, 
       || (!esBajas && filtros.filtro_empleado_id != null && filtros.filtro_legajo?.trim())
       || (esBajas && filtros.filtro_canal?.trim()
         && !['DIGITAL', 'TELEFONICO'].includes(filtros.filtro_canal.trim().toUpperCase()))
+      || (multiple && !filtrosMultiplesValidos(filtros, contexto))
       || Object.entries(extras).some(([campo, valido]) => filtros[campo] != null && !valido(filtros[campo]))) {
       return res.status(400).json({ error: `Los filtros de ${nombre} no son validos.` });
     }
     if (admiteOrganizacion && !esAc && !esBajas && !esRetransfer && !esRel && filtros.filtro_empleado_id == null && filtros.filtro_lider_sin_asignar !== true
       && !['servicio', 'filtro_area', 'filtro_subarea', 'filtro_canalidad', 'filtro_jefe',
         'filtro_lider', 'filtro_legajo', 'filtro_agente', 'filtro_canal']
-        .some(campo => typeof filtros[campo] === 'string' && filtros[campo].trim())) {
+        .some(campo => typeof filtros[campo] === 'string' && filtros[campo].trim())
+      && !(multiple && (contexto.restringido || camposMultiplesKpi.some(campo => filtros[campo]?.length)))) {
       return res.status(400).json({ error: `Indica al menos un filtro para consultar ${esNps ? 'NPS' : esFcr ? 'FCR' : 'productividad'}.` });
     }
-    const servicio = filtros.servicio?.trim() || '';
-    const parametros = {
+    const multiples = multiple ? parametrosMultiplesKpi(filtros, contexto) : null;
+    const servicio = multiples
+      ? (multiples.filtro_servicios.length === 1 ? multiples.filtro_servicios[0] : '')
+      : filtros.servicio?.trim() || '';
+    let parametros = {
       [nombreServicio]: admiteOrganizacion ? servicio || null : servicio,
       fecha_desde: filtros.fecha_desde,
       fecha_hasta: filtros.fecha_hasta ?? null,
@@ -149,6 +200,22 @@ function registrarConsultaKpi(ruta, rpc, nombre, validarRespuesta, extras = {}, 
       const valor = typeof filtros[campo] === 'string' ? filtros[campo].trim() || null : filtros[campo];
       if (valor != null || esProductividadUnificada || esAc || esBajas || esRetransfer || esRel) parametros[campo] = valor ?? null;
     }
+    if (multiples) {
+      if (esNps || esFcr) {
+        delete parametros[nombreServicio];
+        delete parametros.filtro_empleado_id;
+        delete parametros.filtro_legajo;
+        delete parametros.filtro_lider;
+        delete parametros.filtro_subarea;
+        delete parametros.filtro_canalidad;
+        delete parametros.filtro_jefe;
+        delete parametros.filtro_agente;
+      } else {
+        parametros[nombreServicio] = null;
+      }
+      parametros = { ...parametros, ...multiples };
+    }
+    const rpcConsulta = multiple ? `${rpc}_multiple` : rpc;
     let claveCache;
     let entradaCache;
     if (esProductividadUnificada) {
@@ -170,7 +237,7 @@ function registrarConsultaKpi(ruta, rpc, nombre, validarRespuesta, extras = {}, 
     }
     const controlador = new AbortController();
     const limite = setTimeout(() => {
-      console.error(`Tiempo de espera agotado en ${rpc} (30 segundos).`);
+      console.error(`Tiempo de espera agotado en ${rpcConsulta} (30 segundos).`);
       controlador.abort();
       if (!res.destroyed) {
         res.status(504).json({ error: `La consulta de ${nombre} demoró más de 30 segundos. Reintentá; si se repite, contactá al equipo de soporte.` });
@@ -185,20 +252,20 @@ function registrarConsultaKpi(ruta, rpc, nombre, validarRespuesta, extras = {}, 
     res.once('close', cancelar);
     try {
       const inicioRpc = performance.now();
-      const { data: respuesta, error } = await supabase.rpc(rpc, parametros).abortSignal(controlador.signal);
+      const { data: respuesta, error } = await supabase.rpc(rpcConsulta, parametros).abortSignal(controlador.signal);
       const finRpc = performance.now();
       if (controlador.signal.aborted) return;
       const tiempoRpc = `supabase;dur=${(finRpc - inicioRpc).toFixed(1)}`;
       res.setHeader('Server-Timing', tiempoRpc);
       if (error) {
-        console.error(`Error en ${rpc}:`, error);
+        console.error(`Error en ${rpcConsulta}:`, error);
         if (error.code === '57014') {
           return res.status(504).json({
             error: `La consulta de ${nombre} superó el tiempo de espera de la base de datos. Probá con un rango menor o filtros más específicos.`
           });
         }
-        if (error.code === 'PGRST202' && rpc.startsWith('consultar_fcr_')) {
-          return res.status(503).json({ error: 'Faltan las funciones necesarias para consultar FCR. Contactá al equipo de soporte.' });
+        if (error.code === 'PGRST202' && (multiple || esFcr)) {
+          return res.status(503).json({ error: `Faltan las funciones necesarias para consultar ${nombre}. Contactá al equipo de soporte.` });
         }
         return res.status(error.code === 'P0001' ? 400 : 500).json({
           error: error.code === 'P0001' ? error.message : `No se pudo consultar ${nombre}.`
@@ -207,7 +274,7 @@ function registrarConsultaKpi(ruta, rpc, nombre, validarRespuesta, extras = {}, 
       const data = rpc === 'consultar_nps' ? normalizarRespuestaNps(respuesta, servicio) : respuesta;
       if (!data || typeof data !== 'object' || Array.isArray(data)
         || !data.periodo || !validarRespuesta(data, servicio)) {
-        console.error(`Respuesta invalida de ${rpc}.`);
+        console.error(`Respuesta invalida de ${rpcConsulta}.`);
         return res.status(502).json({ error: `${nombre} devolvio un formato inesperado.` });
       }
       res.setHeader('Cache-Control', 'no-store');

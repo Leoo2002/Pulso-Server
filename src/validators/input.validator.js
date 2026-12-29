@@ -137,19 +137,23 @@ const validateInput = {
 
     // Detectar patrones de inyección si no se permite HTML
     if (!allowHtml) {
-      if (this._containsHtmlPatterns(sanitizedText)) {
+      const htmlMatch = this._findHtmlPattern(sanitizedText);
+      if (htmlMatch) {
         return {
           isValid: false,
           value: null,
-          error: `${fieldName} contiene caracteres o patrones no permitidos`
+          error: `${fieldName} contiene caracteres o patrones no permitidos`,
+          securityMatch: htmlMatch
         };
       }
 
-      if (this._containsSqlPatterns(sanitizedText)) {
+      const sqlMatch = this._findSqlPattern(sanitizedText);
+      if (sqlMatch) {
         return {
           isValid: false,
           value: null,
-          error: `${fieldName} contiene patrones sospechosos de inyección`
+          error: `${fieldName} contiene patrones sospechosos de inyección`,
+          securityMatch: sqlMatch
         };
       }
     }
@@ -296,7 +300,7 @@ const validateInput = {
    * Detecta patrones comunes de inyección HTML/JavaScript
    * @private
    */
-  _containsHtmlPatterns(text) {
+  _findHtmlPattern(text) {
     const htmlPatterns = [
       /<script[^>]*>.*?<\/script>/gi,        // Scripts
       /javascript:/gi,                        // JavaScript protocol
@@ -310,14 +314,18 @@ const validateInput = {
       /expression\(/gi,                      // CSS expressions
     ];
 
-    return htmlPatterns.some(pattern => pattern.test(text));
+    for (const pattern of htmlPatterns) {
+      const match = pattern.exec(text);
+      if (match) return { type: 'HTML/JavaScript', pattern: pattern.source, match: match[0] };
+    }
+    return null;
   },
 
   /**
    * Detecta patrones comunes de inyección SQL
    * @private
    */
-  _containsSqlPatterns(text) {
+  _findSqlPattern(text) {
     const sqlPatterns = [
       /(\b(UNION|SELECT|INSERT|UPDATE|DELETE|DROP|CREATE|ALTER|EXEC|EXECUTE)\b)/gi,
       /(--|#|\/\*|\*\/)/g,                   // SQL comments
@@ -328,7 +336,11 @@ const validateInput = {
       /xp_/gi,                               // Extended procedures
     ];
 
-    return sqlPatterns.some(pattern => pattern.test(text));
+    for (const pattern of sqlPatterns) {
+      const match = pattern.exec(text);
+      if (match) return { type: 'SQL', pattern: pattern.source, match: match[0] };
+    }
+    return null;
   },
 
   /**

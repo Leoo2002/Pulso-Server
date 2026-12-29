@@ -42,6 +42,78 @@ before(async () => {
 after(async () => { await new Promise(resolve => server.close(resolve)); });
 
 const filtros = { servicio: 'SOPORTE-RRSS', fecha_desde: '2026-09-01', fecha_hasta: null };
+test('multiple KPI filters use the new RPC while preserving the original route contract', async () => {
+  result = { data: { periodo: {}, general: {}, subareas: [] }, error: null };
+  calls = [];
+  const body = { servicio: '', fecha_desde: '2026-09-01', fecha_hasta: '2026-09-30',
+    filtro_servicios: [' A ', 'B'], filtro_subareas: [' HOGAR '],
+    filtro_lideres: [' LIDER A '],
+    filtro_agentes: [{ tipo: 'nombre', valor: ' AGENTE ', lider: ' LIDER A ', jefe: ' JEFE ' }] };
+  const response = await post(body, '0', '', '/kpis/rel');
+  assert.equal(response.status, 200);
+  assert.equal(calls.at(-1).name, 'consultar_rel_multiple');
+  assert.deepEqual(calls.at(-1).params.filtro_servicios, ['A', 'B']);
+  assert.deepEqual(calls.at(-1).params.filtro_subareas, ['HOGAR']);
+  assert.deepEqual(calls.at(-1).params.filtro_lideres, ['LIDER A']);
+  assert.deepEqual(calls.at(-1).params.filtro_agentes,
+    [{ tipo: 'nombre', valor: 'AGENTE', lider: 'LIDER A', jefe: 'JEFE' }]);
+  assert.equal(calls.at(-1).params.filtro_servicio, null);
+});
+
+test('multiple FCR and NPS details forward filtering and global pagination to their own RPC', async () => {
+  const body = { servicio: '', fecha_desde: '2026-09-01', fecha_hasta: '2026-09-30',
+    filtro_servicios: ['A', 'B'], filtro_lideres: ['LIDER A', 'LIDER B'],
+    filtro_agentes: [{ tipo: 'id', valor: '12', lider: 'LIDER A' }], pagina: 2, tamano_pagina: 25 };
+  for (const [ruta, nombre, resultado] of [
+    ['/kpis/fcr/detalle', 'consultar_fcr_detalle_multiple', { servicio: '', total: 0, pagina: 2, registros: [] }],
+    ['/kpis/nps/detalle', 'consultar_nps_detalle_multiple', { total: 0, pagina: 2, encuestas: [] }]
+  ]) {
+    result = { data: { periodo: {}, ...resultado }, error: null };
+    const response = await post(body, '0', '', ruta);
+    assert.equal(response.status, 200);
+    assert.equal(calls.at(-1).name, nombre);
+    assert.equal(calls.at(-1).params.pagina, 2);
+    assert.equal(calls.at(-1).params.tamano_pagina, 25);
+    assert.deepEqual(calls.at(-1).params.filtro_agentes, body.filtro_agentes);
+    assert.equal('filtro_empleado_id' in calls.at(-1).params, false);
+    assert.equal('filtro_servicio' in calls.at(-1).params, false);
+  }
+});
+
+test('multiple filters reject malformed or ambiguous identities without querying the database', async () => {
+  const body = { servicio: '', fecha_desde: '2026-09-01', fecha_hasta: '2026-09-30',
+    filtro_servicios: ['A'], filtro_agentes: [{ tipo: 'id', valor: '12', lider: 'LIDER A' }] };
+  for (const invalid of [
+    { ...body, filtro_servicios: [''] },
+    { ...body, filtro_lideres: 'LIDER A' },
+    { ...body, servicio: 'B' },
+    { ...body, filtro_agentes: [{ tipo: 'id', valor: '2147483648', lider: 'LIDER A' }] },
+    { ...body, filtro_agentes: [{ tipo: 'nombre', valor: 'ANA', lider: 'LIDER A' }] },
+    { ...body, filtro_agentes: [{ tipo: 'id', valor: '12', lider: 'LIDER A', otro: true }] }
+  ]) {
+    calls = [];
+    assert.equal((await post(invalid, '0', '', '/kpis/rel')).status, 400);
+    assert.equal(calls.length, 0);
+  }
+});
+
+test('multiple productivity requests isolate cache entries and report missing migrations', async () => {
+  const body = { servicio: '', fecha_desde: '2026-09-01', fecha_hasta: '2026-09-30',
+    filtro_servicios: ['SERVICIO A'], filtro_lideres: ['LIDER A'] };
+  result = { data: { periodo: {}, general: {}, subareas: [] }, error: null };
+  calls = [];
+  assert.equal((await post(body, '0', '', '/kpis/productividad/unificada', undefined, false)).status, 200);
+  assert.equal((await post(body, '0', '', '/kpis/productividad/unificada', undefined, false)).status, 200);
+  assert.equal(calls.length, 1);
+  assert.equal((await post({ ...body, filtro_lideres: ['LIDER B'] },
+    '0', '', '/kpis/productividad/unificada', undefined, false)).status, 200);
+  assert.equal(calls.length, 2);
+  result = { data: null, error: { code: 'PGRST202', message: 'Missing function' } };
+  const respuesta = await post(body, '0', '', '/kpis/productividad/unificada');
+  assert.equal(respuesta.status, 503);
+  assert.match((await respuesta.json()).error, /funciones necesarias/);
+});
+
 function payload(servicio = 'SOPORTE-RRSS', lider = 'LIDER A') {
   return { servicio, fuente: 'mensual', periodo: { desde: '2026-09-01', hasta: '2026-09-30' },
     general: { cxh: 2.5 }, por_lider: [{ lider, agentes: [] }] };

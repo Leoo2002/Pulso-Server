@@ -5,6 +5,7 @@ const { supabase, SUPABASE_URL } = require('../config/database');
 const { ticketPermissions } = require('../utils/ticket-access');
 const { loadTicketeraAccess } = require('../middlewares/ticketera-access');
 const { optimizeImage, ImageValidationError } = require('../utils/optimize-image');
+const { recordRejectedFile, recordUploadError } = require('../utils/upload-security-context');
 const { streamStorageObject } = require('../utils/stream-storage-object');
 
 const router = express.Router();
@@ -29,8 +30,9 @@ const MAX_LENGTHS = {
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 5 * 1024 * 1024, files: 1 },
-  fileFilter: (_req, file, callback) => {
+  fileFilter: (req, file, callback) => {
     if (!IMAGE_EXTENSIONS[file.mimetype]) {
+      recordRejectedFile(req, file);
       return callback(new Error('Solo se permiten imágenes JPEG, PNG o WebP.'));
     }
     return callback(null, true);
@@ -40,6 +42,7 @@ const upload = multer({
 function receiveAlertImage(req, res, next) {
   upload.single('imagen')(req, res, (error) => {
     if (error) {
+      recordUploadError(res, error);
       return res.status(400).json({ error: error.message || 'No se pudo recibir la imagen.' });
     }
     return next();
@@ -307,6 +310,7 @@ router.post('/alertas-operativas', receiveAlertImage, requireServiceAccess, asyn
     });
   } catch (error) {
     if (error instanceof ImageValidationError) {
+      res.locals.securityContext = { imagen_rechazada: error.imageContext };
       return res.status(400).json({ error: error.message });
     }
     console.error('Error inesperado al crear alerta operativa:', error);

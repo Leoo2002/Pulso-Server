@@ -33,10 +33,20 @@ async function optimizeImage(file) {
       .raw()
       .toBuffer({ resolveWithObject: true });
   } catch (error) {
-    if (error instanceof ImageValidationError) throw error;
-    throw new ImageValidationError(
+    const validationError = error instanceof ImageValidationError ? error : new ImageValidationError(
       'No se pudo leer la imagen. Usá un JPG, PNG o WebP válido de hasta 40 megapíxeles.'
     );
+    validationError.imageContext = {
+      nombre: String(file.originalname || '').slice(0, 255),
+      tipo_declarado: file.mimetype,
+      formato_detectado: metadata?.format || 'No detectado',
+      tamano_bytes: file.buffer.length,
+      ancho: metadata?.width,
+      alto: metadata?.height,
+      paginas: metadata?.pages,
+      motivo_tecnico: error instanceof ImageValidationError ? error.message : error.message?.slice(0, 500)
+    };
+    throw validationError;
   }
 
   const raw = {

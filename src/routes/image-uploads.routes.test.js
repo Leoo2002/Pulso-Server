@@ -2,6 +2,7 @@ const { test, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
 const express = require('express');
 const sharp = require('sharp');
+const { logSecurityEvents } = require('../middlewares/security-validation.middleware');
 
 const databasePath = require.resolve('../config/database');
 const originalDatabase = require.cache[databasePath];
@@ -84,6 +85,8 @@ before(async () => {
     create: { width: 2400, height: 1600, channels: 3, background: '#6040a0' }
   }).png().toBuffer();
   const app = express();
+  app.set('trust proxy', true);
+  app.use(express.json(), logSecurityEvents);
   app.use((req, _res, next) => {
     req.user = { rango: 5, email: 'test@example.com', name: 'Usuario Test', herramientas: [
       { id_herramienta: 10, nombre: 'TICKETERA_ONBOARDING' },
@@ -111,7 +114,7 @@ beforeEach(() => {
   signedPaths = [];
 });
 
-async function post(route, images = [image]) {
+async function post(route, images = [image], options = {}) {
   const form = new FormData();
   const fields = route === '/tickets' ? {
     type: 'ticket', userCode: 'U123456', leaderDni: '12345678',
@@ -128,9 +131,12 @@ async function post(route, images = [image]) {
   for (const [key, value] of Object.entries(fields)) form.append(key, value);
   for (const buffer of images) {
     form.append(route === '/tickets' ? 'images' : 'imagenes',
-      new Blob([buffer], { type: 'image/png' }), 'captura.png');
+      new Blob([buffer], { type: options.type || 'image/png' }), options.name || 'captura.png');
   }
-  return fetch(`${base}${route}`, { method: 'POST', body: form });
+  return fetch(`${base}${route}`, {
+    method: 'POST', body: form,
+    headers: options.ip ? { 'X-Forwarded-For': options.ip } : {}
+  });
 }
 
 for (const route of ['/crearTicketera', '/tickets']) {
@@ -190,6 +196,60 @@ test('Ventas and ITracker PNG inputs remain supported even when stored as WebP',
     const response = await post('/crearTicketera');
     assert.equal(response.status, 201, await response.text());
     assert.equal(uploads.at(-1).options.contentType, 'image/webp');
+  }
+});
+
+test('image mismatch sends detected format and file context without changing the response', async () => {
+  const nodemailer = require('nodemailer');
+  const originalCreateTransport = nodemailer.createTransport;
+  const savedEnv = Object.fromEntries(['NODE_ENV', 'RENDER', 'MAIL_ALERTS_ENABLED'].map(key => [key, process.env[key]]));
+  const emails = [];
+  nodemailer.createTransport = () => ({ sendMail: async message => { emails.push(message); } });
+  process.env.NODE_ENV = 'production';
+  process.env.MAIL_ALERTS_ENABLED = 'true';
+  try {
+    const jpeg = await sharp({ create: { width: 10, height: 12, channels: 3, background: 'white' } }).jpeg().toBuffer();
+    const response = await post('/crearTicketera', [jpeg]);
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { error: 'El contenido de la imagen no coincide con su formato declarado.' });
+    assert.equal(uploads.length, 0);
+    assert.equal(emails.length, 1);
+    assert.match(emails[0].html, /captura\[.\]png/);
+    assert.match(emails[0].html, /image\/png/);
+    assert.match(emails[0].html, /jpeg/);
+    assert.match(emails[0].html, /ONBOARDING/);
+    assert.match(emails[0].html, /tamano_bytes/);
+    assert.match(emails[0].html, /ancho/);
+
+    const invalidType = await post('/crearTicketera', [jpeg], {
+      type: 'application/pdf', name: '<img>.pdf', ip: '192.0.2.9'
+    });
+    assert.equal(invalidType.status, 400);
+    assert.equal(emails.length, 2);
+    assert.match(emails[1].html, /archivo_rechazado/);
+    assert.match(emails[1].html, /&lt;img&gt;\.pdf/);
+    assert.match(emails[1].html, /application\/pdf/);
+    assert.doesNotMatch(emails[1].html, /<img>/);
+
+    const tooLarge = await post('/crearTicketera', [Buffer.alloc(5 * 1024 * 1024 + 1)], {
+      ip: '192.0.2.10'
+    });
+    assert.equal(tooLarge.status, 400);
+    assert.equal(emails.length, 3);
+    assert.match(emails[2].html, /LIMIT_FILE_SIZE/);
+
+    failInsert = true;
+    const partial = await post('/crearTicketera', [image], { ip: '192.0.2.11' });
+    assert.equal(partial.status, 500);
+    assert.equal((await partial.json()).ticketCreado, true);
+    assert.equal(emails.length, 4);
+    assert.match(emails[3].html, /El ticket fue creado/);
+  } finally {
+    nodemailer.createTransport = originalCreateTransport;
+    for (const [key, value] of Object.entries(savedEnv)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
   }
 });
 

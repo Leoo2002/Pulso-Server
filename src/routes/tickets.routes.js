@@ -8,6 +8,7 @@ const {
 } = require('../utils/ticket-access');
 const { requireTicketeraAccess, hasTicketeraAccess, normalizeTicketera } = require('../middlewares/ticketera-access');
 const { optimizeImage, ImageValidationError } = require('../utils/optimize-image');
+const { recordRejectedFile, recordUploadError } = require('../utils/upload-security-context');
 const { streamStorageObject } = require('../utils/stream-storage-object');
 
 const router = express.Router();
@@ -57,8 +58,9 @@ const ALLOWED_IT_MOTIVES = new Set([
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fields: 20, fieldSize: 20000, files: 3, fileSize: MAX_FILE_SIZE },
-  fileFilter: (_req, file, callback) => {
+  fileFilter: (req, file, callback) => {
     if (!ALLOWED_MIME_TYPES.has(file.mimetype)) {
+      recordRejectedFile(req, file);
       return callback(new Error('Solo se permiten imágenes JPG, PNG o WEBP.'));
     }
     callback(null, true);
@@ -80,6 +82,7 @@ function requireTicketAccess(req, res, next) {
 function uploadImages(req, res, next) {
   upload.array('images', 3)(req, res, (error) => {
     if (!error) return next();
+    recordUploadError(res, error);
     if (error instanceof multer.MulterError) {
       const messages = {
         LIMIT_FILE_SIZE: 'Cada imagen puede pesar hasta 5 MB.',
@@ -484,6 +487,7 @@ router.post('/tickets', uploadImages, async (req, res) => {
       if (cleanupError) console.error('No se pudieron limpiar adjuntos tras fallar la creación del ticket:', cleanupError);
     }
     if (error instanceof ImageValidationError) {
+      res.locals.securityContext = { imagen_rechazada: error.imageContext };
       return res.status(400).json({ error: error.message });
     }
     console.error('Error al crear ticket:', error);

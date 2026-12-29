@@ -28,14 +28,17 @@ else delete require.cache[servicePath];
 
 const jwtValidation = require('./jwt-validation');
 const authMiddleware = require('./auth');
-const { logSecurityEvents } = require('./security-validation.middleware');
+const { logSecurityEvents, validateRequestBody, validateQueryParams } = require('./security-validation.middleware');
 const { requireTicketeraAccess } = require('./ticketera-access');
 
 let server;
 let base;
 before(async () => {
   const app = express();
+  app.set('trust proxy', true);
   app.use(cookieParser(), express.json(), logSecurityEvents);
+  app.post('/validation-body', validateRequestBody, (_req, res) => res.json({ ok: true }));
+  app.get('/validation-query', validateQueryParams, (_req, res) => res.json({ ok: true }));
   app.use('/api', jwtValidation);
   app.use('/auth/recargar-storage', jwtValidation);
   app.use('/auth/validar-acceso', jwtValidation);
@@ -77,6 +80,12 @@ function event(result) {
   const events = result.messages.filter(({ text }) => text.includes('EVENTO DE SEGURIDAD DETECTADO'));
   assert.equal(events.length, 1);
   return events[0].text;
+}
+
+function evidenceValue(email) {
+  const match = email.html.match(/valor_hex&quot;: &quot;([0-9a-f]*)&quot;/);
+  assert.ok(match, 'Expected hexadecimal evidence in email');
+  return Buffer.from(match[1], 'hex').toString('utf8');
 }
 
 test('session recovery without a cookie is informational and returns 401', async () => {
@@ -151,6 +160,12 @@ test('generic token errors are not assumed to be expired', async () => {
   assert.match(event(result), /Tipo: TOKEN_ERROR /);
 });
 
+test('security logs do not include rejected query values', async () => {
+  const result = await request(`/validation-query?dato=${encodeURIComponent('<confidential-value>')}`);
+  assert.equal(result.status, 400);
+  assert.doesNotMatch(result.messages.map(message => message.text).join('\n'), /confidential-value/);
+});
+
 for (const [ticketera, otherTool] of [
   ['ONBOARDING', { id_herramienta: 12, nombre: 'TICKETERA_ABONO_DEGRA' }],
   ['VENTAS', { id_herramienta: 10, nombre: 'TICKETERA_ONBOARDING' }],
@@ -208,12 +223,82 @@ test('security notifications are suppressed locally and emails include a copy in
     await request('/notification/xss');
     assert.equal(emails.length, 1);
     assert.equal(emails[0].cc, 'fabrizio.zambanini@konecta.com');
+    assert.equal(emails[0].subject, 'PULSO | Alerta de seguridad [ALTA] - XSS');
+    assert.match(emails[0].html, /Evento para revisar/);
+    assert.match(emails[0].html, /Contexto de investigación/);
+    assert.doesNotMatch(emails[0].subject + emails[0].html, /\p{Extended_Pictographic}/u);
+    assert.doesNotMatch(emails[0].html, /<(?:script|img|link)\b/i);
 
     delete process.env.RENDER;
     process.env.NODE_ENV = 'production';
     await request('/notification/validation');
     assert.equal(emails.length, 2);
     assert.equal(emails[1].cc, 'fabrizio.zambanini@konecta.com');
+
+    const bodyResponse = await fetch(`${base}/validation-body`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json', 'X-Forwarded-For': '192.0.2.1',
+        Origin: '<img src=x onerror=alert(1)>'
+      },
+      body: JSON.stringify({ observacion: '<script>alert("x")</script>', password: 'secret-password' })
+    });
+    assert.equal(bodyResponse.status, 400);
+    assert.equal(emails.length, 3);
+    assert.match(emails[2].html, /entrada_rechazada/);
+    assert.match(emails[2].html, /observacion/);
+    assert.equal(evidenceValue(emails[2]), '<script>alert("x")</script>');
+    assert.match(emails[2].html, /coincidencia_hex/);
+    assert.match(emails[2].html, /HTML\/JavaScript/);
+    assert.match(emails[2].html, /&lt;img src=x onerror=alert\(1\)&gt;/);
+    assert.doesNotMatch(emails[2].html, /script&gt;alert|<script>|<img src=x|secret-password/);
+
+    const queryResponse = await fetch(`${base}/validation-query?token=%3Csecret%3E`, {
+      headers: { 'X-Forwarded-For': '192.0.2.2' }
+    });
+    assert.equal(queryResponse.status, 400);
+    assert.equal(emails.length, 4);
+    assert.match(emails[3].html, /No incluido/);
+    assert.doesNotMatch(emails[3].html, /secret/);
+
+    const sqlResponse = await fetch(`${base}/validation-body`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '192.0.2.3' },
+      body: JSON.stringify({ observacion: 'cliente solicita SELECT del servicio' })
+    });
+    assert.equal(sqlResponse.status, 400);
+    assert.equal(emails.length, 5);
+    assert.equal(evidenceValue(emails[4]), 'cliente solicita SELECT del servicio');
+    assert.doesNotMatch(emails[4].html, /cliente solicita SELECT del servicio/);
+    assert.match(emails[4].html, /SQL/);
+
+    const longQuery = await fetch(`${base}/validation-query?dato=${encodeURIComponent('<' + 'a'.repeat(1200))}`, {
+      headers: { 'X-Forwarded-For': '192.0.2.4' }
+    });
+    assert.equal(longQuery.status, 400);
+    assert.equal(emails.length, 6);
+    assert.match(emails[5].html, /valor_truncado&#39;|valor_truncado&quot;/);
+    assert.match(emails[5].html, /: true/);
+    assert.equal(evidenceValue(emails[5]), '<' + 'a'.repeat(999));
+
+    const unsafeResponse = await fetch(`${base}/validation-body`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '192.0.2.5' },
+      body: JSON.stringify({ observacion: '<img src=x onerror=alert(1)> https://evil.example/ \u202eevil' })
+    });
+    assert.equal(unsafeResponse.status, 400);
+    assert.equal(emails.length, 7);
+    assert.equal(evidenceValue(emails[6]), '<img src=x onerror=alert(1)> https://evil.example/ \u202eevil');
+    assert.doesNotMatch(emails[6].html, /<img src=x|https:\/\/evil\.example|\u202e/);
+    assert.doesNotMatch(emails[6].html, /&lt;img src=x|evil\[.\]example|\\u202e/);
+
+    const unicodeQuery = await fetch(`${base}/validation-query?dato=${encodeURIComponent('<' + 'a'.repeat(998) + '😀')}`, {
+      headers: { 'X-Forwarded-For': '192.0.2.6' }
+    });
+    assert.equal(unicodeQuery.status, 400);
+    assert.equal(emails.length, 8);
+    assert.equal(evidenceValue(emails[7]), '<' + 'a'.repeat(998));
+    assert.match(emails[7].html, /valor_truncado&quot;: true/);
   } finally {
     nodemailer.createTransport = originalCreateTransport;
     for (const [key, value] of Object.entries(savedEnv)) {

@@ -18,6 +18,53 @@
 const validateInput = require('../validators/input.validator');
 const { notificationsAllowed, sendAlertMail } = require('../services/alert-mail.service');
 
+const MAX_EVIDENCE_LENGTH = 1000;
+const sensitiveField = /password|passwd|secret|token|authorization|cookie|credential|clave|contrase[ñn]a/i;
+
+function evidence(field, value, match) {
+  const text = typeof value === 'string' && !sensitiveField.test(field) ? value : null;
+  let excerpt = text?.slice(0, MAX_EVIDENCE_LENGTH);
+  if (excerpt && text.length > excerpt.length
+      && /[\uD800-\uDBFF]/.test(excerpt[excerpt.length - 1])
+      && /[\uDC00-\uDFFF]/.test(text[excerpt.length])) {
+    excerpt = excerpt.slice(0, -1);
+  }
+  const rule = typeof match === 'object' && match !== null
+    ? {
+        tipo: match.type,
+        patron: match.pattern,
+        coincidencia_hex: text === null ? '[No incluido]' : Buffer.from(match.match, 'utf8').toString('hex')
+      }
+    : match;
+  return {
+    campo: field,
+    regla: rule,
+    codificacion: 'UTF-8 en hexadecimal',
+    valor_hex: text === null ? '[No incluido]' : Buffer.from(excerpt, 'utf8').toString('hex'),
+    valor_truncado: text !== null && text.length > MAX_EVIDENCE_LENGTH
+  };
+}
+
+function visibleControls(value) {
+  return String(value ?? '')
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/g,
+      character => `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`);
+}
+
+function escapeHtml(value) {
+  return visibleControls(value)
+    .replace(/[&<>"']/g, character => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    })[character]);
+}
+
+function defangLinks(value) {
+  return value
+    .replace(/\b(https?|ftp|file|mailto|javascript|data):/gi, '$1[:]')
+    .replace(/\b(?:[a-z0-9-]+\.)+[a-z]{2,63}\b/gi, domain => domain.replace(/\./g, '[.]'))
+    .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, address => address.replace(/\./g, '[.]'));
+}
+
 /**
  * Middleware para validar parámetros de query común en la aplicación
  * Uso: app.use(validateQueryParams);
@@ -31,8 +78,10 @@ const validateQueryParams = (req, res, next) => {
     for (const [key, value] of Object.entries(queryParams)) {
       if (typeof value === 'string') {
         // Detectar patrones sospechosos
-        if (suspiciousPatterns.some(pattern => value.toLowerCase().includes(pattern))) {
-          console.warn(`🚨 ALERTA DE SEGURIDAD: Parámetro sospechoso detectado en query "${key}"`);
+        const matchedPattern = suspiciousPatterns.find(pattern => value.toLowerCase().includes(pattern));
+        if (matchedPattern) {
+          res.locals.securityContext = { entrada_rechazada: evidence(key, value, matchedPattern) };
+          console.warn(`🚨 ALERTA DE SEGURIDAD: Parámetro sospechoso detectado en query ${visibleControls(JSON.stringify(key).slice(0, 500))}`);
           return res.status(400).json({
             error: 'Parámetro inválido detectado',
             details: 'Los parámetros contienen caracteres o patrones no permitidos'
@@ -69,6 +118,9 @@ const validateRequestBody = (req, res, next) => {
         });
 
         if (!validation.isValid) {
+          if (validation.securityMatch) {
+            res.locals.securityContext = { entrada_rechazada: evidence(field, req.body[field], validation.securityMatch) };
+          }
           return res.status(400).json({
             error: `Validación fallida en campo "${field}"`,
             details: validation.error
@@ -136,6 +188,9 @@ const validateFrancoExchange = (req, res, next) => {
     });
 
     if (!obs1Validation.isValid) {
+      if (obs1Validation.securityMatch) {
+        res.locals.securityContext = { entrada_rechazada: evidence('obs1', obs1, obs1Validation.securityMatch) };
+      }
       return res.status(400).json({
         error: 'Validación fallida',
         details: obs1Validation.error
@@ -143,6 +198,9 @@ const validateFrancoExchange = (req, res, next) => {
     }
 
     if (!obs2Validation.isValid) {
+      if (obs2Validation.securityMatch) {
+        res.locals.securityContext = { entrada_rechazada: evidence('obs2', obs2, obs2Validation.securityMatch) };
+      }
       return res.status(400).json({
         error: 'Validación fallida',
         details: obs2Validation.error
@@ -301,9 +359,9 @@ const logSecurityEvents = (req, res, next) => {
 ║  ├─ Mensaje Error: ${data.error}
 ║  └─ Detalles: ${data.details || 'N/A'}
 ║
-║  📨 PARÁMETROS ENVIADOS
-║  ├─ Query Params: ${JSON.stringify(req.query).substring(0, 80)}
-║  └─ Body enviado: ${JSON.stringify(req.body).substring(0, 80)}
+║  📨 CAMPOS RECIBIDOS
+║  ├─ Query: ${visibleControls(JSON.stringify(Object.keys(req.query || {}).slice(0, 50)).substring(0, 500))}
+║  └─ Body: ${visibleControls(JSON.stringify(Object.keys(req.body || {}).slice(0, 50)).substring(0, 500))}
 ║
 ╚════════════════════════════════════════════════════════════════════════════╝
         `;
@@ -328,7 +386,16 @@ const logSecurityEvents = (req, res, next) => {
           user_agent:    req.get('user-agent') || 'Desconocido',
           origin:        req.get('origin') || 'Desconocido',
           error_message: data.error,
-          error_details: data.details
+          error_details: data.details || data.detalle,
+          context: {
+            campos_body: Object.keys(req.body || {}).slice(0, 50).map(key => key.slice(0, 100)),
+            parametros_query: Object.keys(req.query || {}).slice(0, 50).map(key => key.slice(0, 100)),
+            servicio: typeof req.body?.servicio === 'string' ? req.body.servicio.slice(0, 80) : undefined,
+            resultado: data.ticketCreado === true ? 'El ticket fue creado; la operación posterior falló.' : undefined,
+            archivos_recibidos: [...(Array.isArray(req.files) ? req.files : []), ...(req.file ? [req.file] : [])]
+              .map(file => ({ nombre: String(file.originalname || '').slice(0, 255), tipo_declarado: file.mimetype, tamano_bytes: file.size })),
+            ...res.locals.securityContext
+          }
         }).catch(err => console.error('⚠️ Error enviando notificación:', err));
       }
       return originalJson.call(this, data);
@@ -408,274 +475,106 @@ const _notifySecurityEvent = async (eventData) => {
   // 📧 MAIL: Si está configurado en .env
   if (process.env.MAIL_ALERTS_ENABLED === 'true') {
     try {
+      const htmlEvent = Object.fromEntries(
+        Object.entries(eventData).filter(([key]) => key !== 'context').map(([key, value]) => [key, escapeHtml(value)])
+      );
+      const htmlContext = escapeHtml(defangLinks(JSON.stringify(eventData.context, null, 2)));
+      const severityName = eventData.severity.split(' ').pop();
+      const severityLabels = { CRITICAL: 'Crítica', HIGH: 'Alta', MEDIUM: 'Media', LOW: 'Baja' };
+      const severityLabel = severityLabels[severityName] || 'Sin clasificar';
+      const severityColors = {
+        CRITICAL: ['#9b1c1c', '#fdf0ef'],
+        HIGH: ['#9a4914', '#fff3e8'],
+        MEDIUM: ['#78540e', '#faf4e5'],
+        LOW: ['#24643f', '#edf7f0']
+      };
+      const [severityColor, severityBackground] = severityColors[severityName] || ['#626879', '#f5f3fb'];
+      const rows = fields => fields.map(([label, value]) => `
+        <tr>
+          <td style="padding:8px 14px 8px 0;color:#626879;font-size:13px;line-height:1.5;vertical-align:top;width:135px;">${label}</td>
+          <td style="padding:8px 0;color:#22203a;font-size:13px;line-height:1.5;vertical-align:top;word-break:break-word;">${value || 'No informado'}</td>
+        </tr>`).join('');
+      const eventRows = rows([
+        ['Tipo', htmlEvent.errorType.toUpperCase()],
+        ['Método', htmlEvent.method],
+        ['Ruta', htmlEvent.route],
+        ['Estado HTTP', htmlEvent.status],
+        ['Mensaje', htmlEvent.error_message],
+        ['Detalles', htmlEvent.error_details]
+      ]);
+      const userRows = rows([
+        ['Correo', htmlEvent.user_email],
+        ['Nombre', htmlEvent.user_name],
+        ['ID de usuario', htmlEvent.user_id],
+        ['Rol', htmlEvent.user_role],
+        ['Rango', htmlEvent.user_rango],
+        ['Segmento', htmlEvent.user_segmento],
+        ['Sesión', eventData.user_id === 'No autenticado' ? 'Sin sesión' : 'Autenticada']
+      ]);
+      const networkRows = rows([
+        ['IP de origen', htmlEvent.ip],
+        ['User-Agent', htmlEvent.user_agent],
+        ['Origin', htmlEvent.origin],
+        ['Fecha y hora UTC', htmlEvent.timestamp]
+      ]);
       await sendAlertMail({
-        subject: `🚨 ALERTA DE SEGURIDAD [${eventData.severity}] - ${eventData.errorType.toUpperCase()}`,
-        html: `
-          <!DOCTYPE html>
-          <html lang="es">
-          <head>
-            <meta charset="UTF-8">
-            <meta name="viewport" content="width=device-width, initial-scale=1.0">
-            <style>
-              * { margin: 0; padding: 0; box-sizing: border-box; }
-              body { 
-                font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-                background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-                padding: 20px;
-              }
-              .container {
-                max-width: 600px;
-                margin: 0 auto;
-                background: white;
-                border-radius: 10px;
-                overflow: hidden;
-                box-shadow: 0 10px 40px rgba(0,0,0,0.2);
-              }
-              .header {
-                background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-                color: white;
-                padding: 30px;
-                text-align: center;
-                border-bottom: 4px solid #ff6b6b;
-              }
-              .header h1 {
-                font-size: 24px;
-                margin-bottom: 10px;
-              }
-              .severity-badge {
-                display: inline-block;
-                padding: 8px 16px;
-                border-radius: 20px;
-                font-weight: bold;
-                font-size: 12px;
-                margin-top: 10px;
-              }
-              .severity-critical { background: #ff6b6b; color: white; }
-              .severity-high { background: #ff9f43; color: white; }
-              .severity-medium { background: #ffc107; color: #333; }
-              .severity-low { background: #28a745; color: white; }
-              .content {
-                padding: 30px;
-              }
-              .section {
-                margin-bottom: 25px;
-                background: #f8f9fa;
-                padding: 20px;
-                border-radius: 8px;
-                border-left: 4px solid #667eea;
-              }
-              .section h2 {
-                color: #333;
-                font-size: 14px;
-                text-transform: uppercase;
-                margin-bottom: 15px;
-                letter-spacing: 1px;
-                display: flex;
-                align-items: center;
-              }
-              .section h2:before {
-                content: '';
-                display: inline-block;
-                width: 8px;
-                height: 8px;
-                background: #667eea;
-                border-radius: 50%;
-                margin-right: 10px;
-              }
-              .field {
-                display: flex;
-                margin-bottom: 12px;
-                align-items: flex-start;
-              }
-              .field-label {
-                font-weight: bold;
-                color: #667eea;
-                min-width: 140px;
-                flex-shrink: 0;
-              }
-              .field-value {
-                color: #555;
-                word-break: break-word;
-                flex: 1;
-              }
-              .error-section {
-                background: #ffe5e5;
-                border-left-color: #ff6b6b;
-              }
-              .error-section .field-label {
-                color: #d63031;
-              }
-              .attack-section {
-                background: #fff3cd;
-                border-left-color: #ffc107;
-              }
-              .attack-section .field-label {
-                color: #ff9f43;
-              }
-              .footer {
-                background: #f8f9fa;
-                padding: 20px;
-                text-align: center;
-                color: #666;
-                font-size: 12px;
-                border-top: 1px solid #e0e0e0;
-              }
-              .alert-box {
-                background: #fff3cd;
-                border: 1px solid #ffc107;
-                border-radius: 6px;
-                padding: 15px;
-                margin-bottom: 20px;
-                color: #856404;
-              }
-              .alert-box strong {
-                color: #ff9f43;
-              }
-              .timestamp {
-                color: #999;
-                font-size: 11px;
-                text-align: center;
-                padding-top: 10px;
-              }
-              .divider {
-                height: 1px;
-                background: #e0e0e0;
-                margin: 20px 0;
-              }
-              code {
-                background: #f0f0f0;
-                padding: 2px 6px;
-                border-radius: 3px;
-                font-family: 'Courier New', monospace;
-                font-size: 12px;
-              }
-            </style>
-          </head>
-          <body>
-            <div class="container">
-              <!-- HEADER -->
-              <div class="header">
-                <h1>🚨 EVENTO DE SEGURIDAD DETECTADO</h1>
-                <span class="severity-badge severity-${eventData.severity.toLowerCase().split(' ')[1] || 'critical'}">
-                  ${eventData.severity}
-                </span>
-              </div>
+        subject: `PULSO | Alerta de seguridad [${severityLabel.toUpperCase()}] - ${eventData.errorType.toUpperCase()}`,
+        html: `<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Alerta de seguridad | PULSO</title>
+</head>
+<body style="margin:0;padding:24px 12px;background:#f5f3fb;color:#22203a;font-family:'Trebuchet MS','Segoe UI',Arial,sans-serif;">
+  <table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;max-width:640px;margin:0 auto;border-collapse:separate;">
+    <tr>
+      <td style="padding:20px 28px;background:#3d0075;border-radius:12px 12px 0 0;">
+        <p style="margin:0;color:#ffffff;font-size:19px;font-weight:bold;letter-spacing:2px;">PULSO</p>
+        <p style="margin:5px 0 0;color:#ddd0ee;font-size:11px;letter-spacing:1px;text-transform:uppercase;">Seguridad y monitoreo</p>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding:30px 28px;background:#ffffff;border-right:1px solid #e9e3f2;border-left:1px solid #e9e3f2;">
+        <p style="margin:0 0 8px;color:#5213a3;font-size:11px;font-weight:bold;letter-spacing:1px;text-transform:uppercase;">Notificación de seguridad</p>
+        <h1 style="margin:0;color:#22203a;font-size:25px;line-height:1.25;">Evento para revisar</h1>
+        <p style="margin:10px 0 20px;color:#626879;font-size:14px;line-height:1.55;">Una solicitud devolvió un error. Revisá los detalles para determinar si requiere atención.</p>
+        <table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;border-collapse:separate;background:#f8f6fc;border:1px solid #e9e3f2;border-radius:8px;">
+          <tr>
+            <td style="padding:15px 16px;vertical-align:top;">
+              <p style="margin:0 0 5px;color:#626879;font-size:11px;font-weight:bold;text-transform:uppercase;">Tipo de evento</p>
+              <p style="margin:0;color:#22203a;font-size:14px;font-weight:bold;word-break:break-word;">${htmlEvent.errorType.toUpperCase()}</p>
+            </td>
+            <td style="padding:15px 16px;vertical-align:top;text-align:right;">
+              <p style="margin:0 0 5px;color:#626879;font-size:11px;font-weight:bold;text-transform:uppercase;">Severidad</p>
+              <span style="display:inline-block;padding:4px 9px;border-radius:4px;color:${severityColor};background:${severityBackground};font-size:12px;font-weight:bold;">${severityLabel}</span>
+            </td>
+          </tr>
+        </table>
 
-              <!-- CONTENIDO -->
-              <div class="content">
-                
-                <!-- ALERTA -->
-                <div class="alert-box">
-                  <strong>⚠️ Tipo de Ataque:</strong> ${eventData.errorType.toUpperCase()}<br>
-                  <strong>Estado:</strong> Bloqueado y registrado
-                </div>
+        <h2 style="margin:28px 0 8px;color:#22203a;font-size:16px;">Detalles del evento</h2>
+        <table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;border-collapse:collapse;">${eventRows}</table>
 
-                <!-- INFORMACIÓN DEL ATAQUE -->
-                <div class="section attack-section">
-                  <h2>DETALLES DEL ATAQUE</h2>
-                  <div class="field">
-                    <span class="field-label">Tipo:</span>
-                    <span class="field-value"><strong>${eventData.errorType.toUpperCase()}</strong></span>
-                  </div>
-                  <div class="field">
-                    <span class="field-label">Método HTTP:</span>
-                    <span class="field-value">${eventData.method}</span>
-                  </div>
-                  <div class="field">
-                    <span class="field-label">Ruta Atacada:</span>
-                    <span class="field-value"><code>${eventData.route}</code></span>
-                  </div>
-                  <div class="field">
-                    <span class="field-label">Status HTTP:</span>
-                    <span class="field-value"><strong>${eventData.status}</strong> (Bloqueado)</span>
-                  </div>
-                  <div class="field">
-                    <span class="field-label">Mensaje:</span>
-                    <span class="field-value">${eventData.error_message}</span>
-                  </div>
-                  <div class="field">
-                    <span class="field-label">Detalles:</span>
-                    <span class="field-value">${eventData.error_details || 'N/A'}</span>
-                  </div>
-                </div>
+        <h2 style="margin:28px 0 8px;color:#22203a;font-size:16px;">Contexto de investigación</h2>
+        <p style="margin:0 0 12px;color:#626879;font-size:13px;line-height:1.55;">Una coincidencia no confirma un ataque. El valor rechazado y la coincidencia se muestran en hexadecimal UTF-8. Otros enlaces se modifican con [:] y [.].</p>
+        <pre style="margin:0;padding:16px;background:#f8f6fc;border:1px solid #e9e3f2;border-radius:8px;color:#403b50;font:12px/1.6 'Courier New',monospace;white-space:pre-wrap;word-break:break-all;overflow-wrap:anywhere;">${htmlContext}</pre>
 
-                <!-- INFORMACIÓN DEL USUARIO -->
-                <div class="section">
-                  <h2>INFORMACIÓN DEL USUARIO</h2>
-                  <div class="field">
-                    <span class="field-label">Email:</span>
-                    <span class="field-value">${eventData.user_email}</span>
-                  </div>
-                  <div class="field">
-                    <span class="field-label">Nombre:</span>
-                    <span class="field-value">${eventData.user_name}</span>
-                  </div>
-                  <div class="field">
-                    <span class="field-label">ID (Google sub):</span>
-                    <span class="field-value" style="font-size:11px;">${eventData.user_id}</span>
-                  </div>
-                  <div class="field">
-                    <span class="field-label">Rol:</span>
-                    <span class="field-value"><strong>${eventData.user_role}</strong></span>
-                  </div>
-                  <div class="field">
-                    <span class="field-label">Rango:</span>
-                    <span class="field-value">${eventData.user_rango}</span>
-                  </div>
-                  <div class="field">
-                    <span class="field-label">Segmento:</span>
-                    <span class="field-value">${eventData.user_segmento}</span>
-                  </div>
-                  <div class="field">
-                    <span class="field-label">Estado:</span>
-                    <span class="field-value">${eventData.user_id === 'No autenticado' ? '❌ Anónimo / Sin sesión' : '✅ Autenticado'}</span>
-                  </div>
-                </div>
+        <h2 style="margin:28px 0 8px;color:#22203a;font-size:16px;">Usuario</h2>
+        <table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;border-collapse:collapse;">${userRows}</table>
 
-                <!-- INFORMACIÓN DE RED -->
-                <div class="section">
-                  <h2>INFORMACIÓN DE RED</h2>
-                  <div class="field">
-                    <span class="field-label">IP Origen:</span>
-                    <span class="field-value"><strong>${eventData.ip}</strong></span>
-                  </div>
-                  <div class="field">
-                    <span class="field-label">User-Agent:</span>
-                    <span class="field-value" style="font-size: 11px;">${eventData.user_agent ? eventData.user_agent.substring(0, 100) : 'Desconocido'}</span>
-                  </div>
-                  <div class="field">
-                    <span class="field-label">Origin:</span>
-                    <span class="field-value">${eventData.origin}</span>
-                  </div>
-                </div>
-
-                <!-- FECHA Y HORA -->
-                <div class="section">
-                  <h2>FECHA Y HORA</h2>
-                  <div class="field">
-                    <span class="field-label">Timestamp UTC:</span>
-                    <span class="field-value"><code>${eventData.timestamp}</code></span>
-                  </div>
-                </div>
-
-                <div class="divider"></div>
-
-                <!-- PIE -->
-                <div class="footer">
-                  <p><strong>Sistema de Seguridad Pulso VAM v2.0</strong></p>
-                  <p>Este evento ha sido bloqueado automáticamente por el sistema de protección.</p>
-                  <p style="margin-top: 10px; color: #999;">Este es un correo automático. Por favor no responda.</p>
-                  <div class="timestamp">
-                    Generado: ${new Date().toLocaleString('es-AR')}<br>
-                    Sistema: Pulso Security Monitoring
-                  </div>
-                </div>
-
-              </div>
-            </div>
-          </body>
-          </html>
-        `
+        <h2 style="margin:28px 0 8px;color:#22203a;font-size:16px;">Conexión y fecha</h2>
+        <table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;border-collapse:collapse;">${networkRows}</table>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding:18px 28px;background:#faf9fc;border:1px solid #e9e3f2;border-radius:0 0 12px 12px;color:#626879;font-size:12px;line-height:1.6;">
+        <strong style="color:#403b50;">PULSO VAM</strong><br>
+        Notificación automática. La información puede contener datos sensibles.
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`
       });
 
       console.log('✅ Notificación de seguridad enviada por EMAIL');

@@ -13,6 +13,7 @@ const {
 } = require('../middlewares/ticketera-access');
 const { createTicketeraCase } = require('../services/ticketera-create.service');
 const { optimizeImage, ImageValidationError } = require('../utils/optimize-image');
+const { recordRejectedFile, recordUploadError } = require('../utils/upload-security-context');
 const { validateDegraClassification } = require('../utils/degra-classification');
 const { streamStorageObject } = require('../utils/stream-storage-object');
 
@@ -108,6 +109,7 @@ const upload = multer({
     ];
 
     if (!permitidos.includes(file.mimetype)) {
+      recordRejectedFile(req, file);
       return cb(
         new Error('Solo se permiten imágenes JPEG, PNG o WebP.')
       );
@@ -274,7 +276,10 @@ function validateCreatePayload(service, ticket) {
 
 function receiveCreationImages(req, res, next) {
   upload.array('imagenes', 3)(req, res, (error) => {
-    if (error) return res.status(400).json({ error: error.message || 'No se pudieron recibir las imagenes.' });
+    if (error) {
+      recordUploadError(res, error);
+      return res.status(400).json({ error: error.message || 'No se pudieron recibir las imagenes.' });
+    }
     if (typeof req.body?.ticket === 'string') {
       try {
         req.body.ticket = JSON.parse(req.body.ticket);
@@ -331,7 +336,10 @@ router.post('/crearTicketera', receiveCreationImages, async (req, res) => {
     }
     return res.status(201).json(result);
   } catch (error) {
-    if (error instanceof ImageValidationError) return res.status(400).json({ error: error.message });
+    if (error instanceof ImageValidationError) {
+      res.locals.securityContext = { imagen_rechazada: error.imageContext };
+      return res.status(400).json({ error: error.message });
+    }
     console.error(`Error al crear ticket de ${normalizedService}:`, error);
     const statusCode = error.code === 'P0001' || error.code === '22007' ? 400 : 500;
     return res.status(statusCode).json({
