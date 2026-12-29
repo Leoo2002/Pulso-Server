@@ -135,6 +135,81 @@ test('AC rejects invalid inputs and exposes session, RPC and response errors', a
   assert.equal((await post(filtros, '0', '', '/kpis/ac')).status, 200);
 });
 
+test('bajas forwards the eleven RPC arguments and supports unrestricted queries', async () => {
+  const data = { periodo: { desde: '2026-09-01', hasta: '2026-09-30' },
+    general: { totalBajas: 6970, totalBase: 142461, bajasPorcentaje: 4.89 }, subareas: [] };
+  result = { data, error: null };
+  const respuesta = await post({ ...filtros, servicio: '', fecha_hasta: '2026-09-30' }, '0', '', '/kpis/bajas');
+  assert.equal(respuesta.status, 200);
+  assert.deepEqual(await respuesta.json(), { ...data, servicio: '' });
+  assert.deepEqual(calls.at(-1), { name: 'consultar_bajas', params: {
+    filtro_servicio: null, fecha_desde: '2026-09-01', fecha_hasta: '2026-09-30',
+    filtro_area: null, filtro_subarea: null, filtro_canalidad: null, filtro_jefe: null,
+    filtro_canal: null, filtro_empleado_id: null, filtro_legajo: null, filtro_lider: null
+  } });
+  const filtrada = await post({ ...filtros, filtro_canal: ' digital ', filtro_empleado_id: 12,
+    filtro_legajo: ' U12 ', filtro_jefe: ' JEFE ', filtro_subarea: ' HOGAR ' }, '0', '', '/kpis/bajas');
+  assert.equal(filtrada.status, 200);
+  assert.equal(calls.at(-1).params.filtro_canal, 'digital');
+  assert.equal(calls.at(-1).params.filtro_empleado_id, 12);
+  assert.equal(calls.at(-1).params.filtro_legajo, 'U12');
+  assert.equal(calls.at(-1).params.filtro_jefe, 'JEFE');
+  calls = [];
+  assert.equal((await post({ ...filtros, filtro_canal: 'OTRO' }, '0', '', '/kpis/bajas')).status, 400);
+  assert.equal((await post({ ...filtros, filtro_canal: 4 }, '0', '', '/kpis/bajas')).status, 400);
+  assert.equal(calls.length, 0);
+  assert.equal((await post(filtros, '', '', '/kpis/bajas')).status, 401);
+  result = { data: { periodo: {}, general: {} }, error: null };
+  assert.equal((await post(filtros, '0', '', '/kpis/bajas')).status, 502);
+});
+
+test('REL forwards organizational filters to the official RPC and reports invalid responses', async () => {
+  const data = { periodo: { desde: '2026-09-01', hasta: '2026-09-30' }, general: {}, subareas: [] };
+  result = { data, error: null };
+  calls = [];
+  const respuesta = await post({ ...filtros, servicio: '', fecha_hasta: '2026-09-30',
+    filtro_subarea: ' HOGAR ', filtro_canalidad: ' TELEFONICO ', filtro_jefe: ' JEFE ', filtro_lider: ' LIDER ' },
+  '0', '', '/kpis/rel');
+  assert.equal(respuesta.status, 200);
+  assert.deepEqual(calls.at(-1), { name: 'consultar_rel', params: {
+    filtro_servicio: null, fecha_desde: '2026-09-01', fecha_hasta: '2026-09-30',
+    filtro_canal: null, filtro_empleado_id: null, filtro_legajo: null, filtro_lider: 'LIDER',
+    filtro_area: null, filtro_subarea: 'HOGAR', filtro_canalidad: 'TELEFONICO', filtro_jefe: 'JEFE'
+  } });
+  calls = [];
+  assert.equal((await post({ ...filtros, filtro_empleado_id: 1, filtro_legajo: 'A' }, '0', '', '/kpis/rel')).status, 400);
+  assert.equal(calls.length, 0);
+  assert.equal((await post(filtros, '', '', '/kpis/rel')).status, 401);
+  result = { data: { periodo: {}, general: {} }, error: null };
+  assert.equal((await post(filtros, '0', '', '/kpis/rel')).status, 502);
+  result = { data: null, error: { code: '57014', message: 'timeout' } };
+  assert.equal((await post(filtros, '0', '', '/kpis/rel')).status, 504);
+});
+
+test('retransferencia forwards ten arguments without the removed area filter', async () => {
+  result = { data: { periodo: { desde: '2026-09-01', hasta: '2026-09-30' },
+    general: { retransfer_pct: 9.3747 }, subareas: [] }, error: null };
+  calls = [];
+  const respuesta = await post({ ...filtros, servicio: '', fecha_hasta: '2026-09-30',
+    filtro_subarea: ' HOGAR ', filtro_jefe: ' JEFE ', filtro_canalidad: ' TELEFONICO ' }, '0', '', '/kpis/retransferencia');
+  assert.equal(respuesta.status, 200);
+  assert.deepEqual(calls.at(-1), { name: 'consultar_retransfer', params: {
+    filtro_servicio: null, fecha_desde: '2026-09-01', fecha_hasta: '2026-09-30',
+    filtro_canal: null, filtro_empleado_id: null, filtro_legajo: null, filtro_lider: null,
+    filtro_subarea: 'HOGAR', filtro_canalidad: 'TELEFONICO', filtro_jefe: 'JEFE'
+  } });
+  calls = [];
+  for (const filtro_area of [null, 'AREA']) {
+    const area = await post({ ...filtros, filtro_area }, '0', '', '/kpis/retransferencia');
+    assert.equal(area.status, 400);
+  }
+  assert.equal(calls.length, 0);
+  assert.equal((await post(filtros, '', '', '/kpis/retransferencia')).status, 401);
+  assert.equal((await post({ ...filtros, filtro_empleado_id: 1, filtro_legajo: 'U1' }, '0', '', '/kpis/retransferencia')).status, 400);
+  result = { data: { periodo: {}, general: {} }, error: null };
+  assert.equal((await post(filtros, '0', '', '/kpis/retransferencia')).status, 502);
+});
+
 test('unified productivity forwards all eleven RPC arguments and preserves the mixed hierarchy', async () => {
   const data = { periodo: { desde: '2026-09-01', hasta: '2026-09-01' },
     general: { telefonico: { atendidas: 1 }, digital: { total_casos_gxh: 2 } },
@@ -185,11 +260,25 @@ test('KPI server timing measures the RPC wait without changing the response', as
   assert.deepEqual(await respuesta.json(), { ...data, servicio: 'SOPORTE-RRSS' });
 });
 
+test('REL reports the measured Supabase wait in Server-Timing', async () => {
+  result = { data: { periodo: { desde: '2026-09-01', hasta: '2026-09-30' }, general: {}, subareas: [] }, error: null };
+  resolverRpc = async () => {
+    await new Promise(resolve => setTimeout(resolve, 30));
+    return result;
+  };
+  const respuesta = await post(filtros, '0', '', '/kpis/rel');
+  const medicion = /^supabase;dur=(\d+\.\d), preparacion;dur=\d+\.\d$/.exec(respuesta.headers.get('server-timing'));
+  assert.equal(respuesta.status, 200);
+  assert.ok(medicion);
+  assert.ok(Number(medicion[1]) >= 20);
+});
+
 test('KPI endpoints encode requested responses and preserve Unicode, caching and errors', async () => {
   const periodo = { desde: '2026-09-01', hasta: '2026-09-30' };
   const data = [
     ['/kpis/productividad', filtros, payload()],
     ['/kpis/productividad/unificada', filtros, { periodo, general: { telefonico: null, digital: null }, subareas: [] }],
+    ['/kpis/bajas', filtros, { periodo, general: { totalBajas: 0 }, subareas: [] }],
     ['/kpis/tmo', { ...filtros, servicio: 'SOPORTE', fecha_hasta: periodo.hasta }, tmoPayload()],
     ['/kpis/nps', filtros, { periodo, general: { cantidad_encuestas: 0, cantidad_calificadas: 0, nps: 0 }, por_lider: [] }],
     ['/kpis/nps/textos', filtros, { periodo, sin_etiqueta: 0, por_nota: [], por_etiqueta: [], palabras: ['Atención 😀'] }],

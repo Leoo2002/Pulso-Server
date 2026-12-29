@@ -8,6 +8,7 @@ const corsOptions = {
     'http://localhost:3000'
   ],  
   credentials: true,
+  exposedHeaders: ['Server-Timing'],
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization', 'Cache-Control', 'X-KPI-Formato']
 };

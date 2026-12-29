@@ -29,6 +29,7 @@ test('CORS allows explicit origins and preflight requests without allowing other
     assert.equal(response.status, 200);
     assert.equal(response.headers.get('access-control-allow-origin'), origin);
     assert.equal(response.headers.get('access-control-allow-credentials'), 'true');
+    assert.equal(response.headers.get('access-control-expose-headers'), 'Server-Timing');
 
     const preflight = await fetch(url, {
       method: 'OPTIONS',
@@ -42,7 +43,7 @@ test('CORS allows explicit origins and preflight requests without allowing other
     assert.equal(preflight.headers.get('access-control-allow-origin'), origin);
     assert.equal(preflight.headers.get('access-control-allow-credentials'), 'true');
     assert.equal(preflight.headers.get('access-control-allow-methods'), 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
-    assert.equal(preflight.headers.get('access-control-allow-headers'), 'Content-Type,Authorization');
+    assert.equal(preflight.headers.get('access-control-allow-headers'), 'Content-Type,Authorization,Cache-Control,X-KPI-Formato');
   }
 
   for (const origin of [

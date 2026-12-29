@@ -98,7 +98,10 @@ function registrarConsultaKpi(ruta, rpc, nombre, validarRespuesta, extras = {}, 
   const esFcr = rpc.startsWith('consultar_fcr_');
   const esProductividadUnificada = rpc === 'consultar_productividad';
   const esAc = rpc === 'consultar_ac';
-  const admiteOrganizacion = esNps || esFcr || esProductividadUnificada || esAc;
+  const esBajas = rpc === 'consultar_bajas';
+  const esRetransfer = rpc === 'consultar_retransfer';
+  const esRel = rpc === 'consultar_rel';
+  const admiteOrganizacion = esNps || esFcr || esProductividadUnificada || esAc || esBajas || esRetransfer || esRel;
   router.post(ruta, async (req, res) => {
     const contexto = contextoKpi(req.user);
     if (!contexto) {
@@ -120,11 +123,13 @@ function registrarConsultaKpi(ruta, rpc, nombre, validarRespuesta, extras = {}, 
         filtros[campo] != null && (typeof filtros[campo] !== 'string' || filtros[campo].length > 250))
       || (filtros.filtro_empleado_id != null && (!Number.isInteger(filtros.filtro_empleado_id)
         || filtros.filtro_empleado_id < 1 || filtros.filtro_empleado_id > 2147483647))
-      || (filtros.filtro_empleado_id != null && filtros.filtro_legajo?.trim())
+      || (!esBajas && filtros.filtro_empleado_id != null && filtros.filtro_legajo?.trim())
+      || (esBajas && filtros.filtro_canal?.trim()
+        && !['DIGITAL', 'TELEFONICO'].includes(filtros.filtro_canal.trim().toUpperCase()))
       || Object.entries(extras).some(([campo, valido]) => filtros[campo] != null && !valido(filtros[campo]))) {
       return res.status(400).json({ error: `Los filtros de ${nombre} no son validos.` });
     }
-    if (admiteOrganizacion && !esAc && filtros.filtro_empleado_id == null && filtros.filtro_lider_sin_asignar !== true
+    if (admiteOrganizacion && !esAc && !esBajas && !esRetransfer && !esRel && filtros.filtro_empleado_id == null && filtros.filtro_lider_sin_asignar !== true
       && !['servicio', 'filtro_area', 'filtro_subarea', 'filtro_canalidad', 'filtro_jefe',
         'filtro_lider', 'filtro_legajo', 'filtro_agente', 'filtro_canal']
         .some(campo => typeof filtros[campo] === 'string' && filtros[campo].trim())) {
@@ -142,7 +147,7 @@ function registrarConsultaKpi(ruta, rpc, nombre, validarRespuesta, extras = {}, 
     };
     for (const campo of Object.keys(extras)) {
       const valor = typeof filtros[campo] === 'string' ? filtros[campo].trim() || null : filtros[campo];
-      if (valor != null || esProductividadUnificada || esAc) parametros[campo] = valor ?? null;
+      if (valor != null || esProductividadUnificada || esAc || esBajas || esRetransfer || esRel) parametros[campo] = valor ?? null;
     }
     let claveCache;
     let entradaCache;
@@ -367,6 +372,15 @@ const filtrosOrganizacion = {
 registrarConsultaKpi('/kpis/ac', 'consultar_ac', 'AC',
   data => esObjeto(data.general) && Array.isArray(data.subareas),
   filtrosOrganizacion, 'filtro_servicio');
+registrarConsultaKpi('/kpis/bajas', 'consultar_bajas', 'bajas',
+  data => esObjeto(data.general) && Array.isArray(data.subareas),
+  filtrosOrganizacion, 'filtro_servicio');
+registrarConsultaKpi('/kpis/rel', 'consultar_rel', 'REL',
+  data => esObjeto(data.general) && Array.isArray(data.subareas),
+  filtrosOrganizacion, 'filtro_servicio');
+registrarConsultaKpi('/kpis/retransferencia', 'consultar_retransfer', 'retransferencia',
+  data => esObjeto(data.general) && Array.isArray(data.subareas),
+  { filtro_subarea: textoKpi, filtro_canalidad: textoKpi, filtro_jefe: textoKpi }, 'filtro_servicio');
 registrarConsultaKpi('/kpis/productividad/unificada', 'consultar_productividad', 'productividad',
   data => esObjeto(data.general) && Array.isArray(data.subareas), filtrosOrganizacion);
 registrarConsultaKpi('/kpis/nps', 'consultar_nps', 'NPS',
