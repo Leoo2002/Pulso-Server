@@ -1,5 +1,51 @@
 # Server
 
+## Timeout de analitica de Ticketera
+
+Las cuatro rutas `/api/tickets/analytics` (resumen, detalle, exportacion y
+equipos) responden HTTP 504 y `code: ANALYTICS_TIMEOUT` cuando PostgreSQL
+devuelve `57014`. El mensaje recomienda reducir las fechas o reintentar;
+no se hacen reintentos automaticos ni se aumenta el timeout de la base.
+El frontend muestra ese mensaje mediante el manejo de errores existente.
+
+El correo clasifica el timeout como `DATABASE_TIMEOUT`, alerta **operativa**
+de severidad media, no como ataque. Incluye funcion, codigo, duracion,
+fechas, granularidad y cantidades de filtros, sin valores individuales.
+La duracion incluye la espera de Supabase y el procesamiento hasta el fallo,
+no es tiempo SQL puro. El detalle original permanece en los logs del servidor.
+Otros fallos de la consulta se clasifican como `ANALYTICS_ERROR`; se conservan
+los errores de validacion 400 y los permisos de acceso.
+
+Preparar una copia de las definiciones de las dos funciones antes de migrar.
+Aplicar primero en staging
+`Pulso/supabase/migrations/20261229050000_optimize_ticketera_analytics.sql`,
+basada en `Documentacion base de datos/ddl_completo.sql`. Requiere la vista
+multi-servicio y los estados cerrados de DEGRA de las migraciones anteriores.
+Reutiliza un conjunto por servicio, evita recalcular cierres para opciones y
+casos fuera del periodo, y agrega indices para historial y detalles por caso.
+Conserva firmas, resultados JSON, `STABLE`, `search_path` y permisos existentes;
+el nuevo validador solo se concede a `service_role`.
+
+La migracion es transaccional y crea indices no concurrentes: ejecutarla
+en una ventana de mantenimiento porque puede bloquear escrituras. Tiene
+`lock_timeout` de 5 segundos; un fallo revierte toda la migracion. No habilitar
+`SECURITY DEFINER`, no conceder acceso a `anon`/`authenticated` ni modificar
+el `statement_timeout` de produccion para ocultar el problema.
+Si el esquema previo coincide con el DDL verificado y no hubo otros cambios,
+`Pulso/supabase/optional/20261229_rollback_ticketera_analytics.sql` restaura
+las dos funciones originales y elimina el nuevo validador. Conserva los indices.
+En otro esquema, restaurar la copia tomada antes de migrar.
+
+En una base vacia **aislada**, ejecutar con psql
+`Pulso/supabase/tests/ticketera_analytics_optimization_isolated.sql`.
+Construye el esquema de prueba, compara JSON completos con la funcion anterior
+y mide ambas implementaciones con 6120 casos y 36484 observaciones sinteticas.
+Los tiempos locales no garantizan rendimiento en produccion.
+Para la consulta real, usar
+`Pulso/supabase/optional/20261229_diagnosticar_analitica_ticketera.sql`
+ajustando servicio y fechas; es de solo lectura pero ejecuta las consultas.
+Desplegar el servidor para activar el nuevo tratamiento de errores.
+
 ## Edicion de tickets de Ventas
 
 Los usuarios con rango Lider (2) y la herramienta de Ventas en su sesion pueden

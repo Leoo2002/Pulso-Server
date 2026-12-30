@@ -104,7 +104,15 @@ const contextLabels = {
   alto: 'Alto en píxeles',
   paginas: 'Páginas',
   motivo_tecnico: 'Motivo técnico',
-  codigo: 'Código'
+  codigo: 'Código',
+  consulta: 'Diagnóstico de la consulta',
+  funcion: 'Función',
+  etapa: 'Etapa',
+  duracion_ms: 'Duración en milisegundos',
+  desde: 'Desde',
+  hasta: 'Hasta',
+  granularidad: 'Granularidad',
+  filtros_seleccionados: 'Cantidad de filtros seleccionados'
 };
 
 function renderContext(value) {
@@ -471,7 +479,7 @@ const logSecurityEvents = (req, res, next) => {
         // 🚨 INFORMACIÓN COMPLETA DEL ATAQUE/ERROR
         const logMessage = `
 ╔════════════════════════════════════════════════════════════════════════════╗
-║                     🚨 EVENTO DE SEGURIDAD DETECTADO                      ║
+║                     ${['database_timeout', 'analytics_error'].includes(errorType) ? 'EVENTO OPERATIVO DETECTADO' : '🚨 EVENTO DE SEGURIDAD DETECTADO'}                      ║
 ╠════════════════════════════════════════════════════════════════════════════╣
 ║
 ║  📅 FECHA Y HORA
@@ -567,6 +575,7 @@ const _detectErrorType = (errorMessage) => {
  * @private
  */
 const _calculateSeverity = (errorType, status) => {
+  if (errorType === 'database_timeout') return '🟡 MEDIUM';
   if (status >= 500) return '🔴 CRITICAL';
   if (status === 403) return '🟠 HIGH';
   if (errorType === 'sql_injection' || errorType === 'xss') return '🟠 HIGH';
@@ -593,6 +602,7 @@ const _NO_EMAIL_TYPES = new Set(['token_missing', 'token_invalid', 'token_expire
  * @private
  */
 const _notifySecurityEvent = async (eventData) => {
+  const operational = ['database_timeout', 'analytics_error'].includes(eventData.errorType);
   if (!notificationsAllowed()) {
     return;
   }
@@ -671,27 +681,27 @@ const _notifySecurityEvent = async (eventData) => {
       await sendAlertMail({
         subject: informational
           ? 'PULSO | Revisión informativa de texto de ticket'
-          : `PULSO | Alerta de seguridad [${severityLabel.toUpperCase()}] - ${eventData.errorType.toUpperCase()}`,
+          : `PULSO | Alerta ${operational ? 'operativa' : 'de seguridad'} [${severityLabel.toUpperCase()}] - ${eventData.errorType.toUpperCase()}`,
         html: `<!DOCTYPE html>
 <html lang="es">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Alerta de seguridad | PULSO</title>
+  <title>Alerta ${operational ? 'operativa' : 'de seguridad'} | PULSO</title>
 </head>
 <body style="margin:0;padding:24px 12px;background:#f3f1f6;color:#282134;font-family:Arial,'Helvetica Neue',sans-serif;">
   <table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;max-width:640px;margin:0 auto;border-collapse:separate;">
     <tr>
       <td style="padding:19px 28px;background:#3d0075;border-radius:8px 8px 0 0;">
         <p style="margin:0;color:#ffffff;font-size:19px;font-weight:bold;letter-spacing:1.5px;">PULSO</p>
-        <p style="margin:5px 0 0;color:#d9cbe8;font-size:12px;">Seguridad y monitoreo</p>
+        <p style="margin:5px 0 0;color:#d9cbe8;font-size:12px;">${operational ? 'Disponibilidad y monitoreo' : 'Seguridad y monitoreo'}</p>
       </td>
     </tr>
     <tr>
       <td style="padding:30px 28px;background:#ffffff;border-right:1px solid #e8e3ed;border-left:1px solid #e8e3ed;">
-        <p style="margin:0 0 8px;color:#6a398f;font-size:12px;font-weight:bold;">${informational ? 'Revisión informativa' : 'Notificación de seguridad'}</p>
+        <p style="margin:0 0 8px;color:#6a398f;font-size:12px;font-weight:bold;">${informational ? 'Revisión informativa' : operational ? 'Notificación operativa' : 'Notificación de seguridad'}</p>
         <h1 style="margin:0;color:#231a2d;font-size:25px;line-height:1.25;">${informational ? 'Coincidencia en un ticket' : 'Evento para revisar'}</h1>
-        <p style="margin:10px 0 22px;color:#625b70;font-size:14px;line-height:1.6;">${informational ? 'Se detectaron patrones en el texto. La coincidencia no bloquea la solicitud ni confirma un ataque.' : 'Una solicitud devolvió un error. Revisá los detalles para determinar si requiere atención.'}</p>
+        <p style="margin:10px 0 22px;color:#625b70;font-size:14px;line-height:1.6;">${informational ? 'Se detectaron patrones en el texto. La coincidencia no bloquea la solicitud ni confirma un ataque.' : operational ? 'Una consulta de métricas falló. Es un evento operativo y no una detección de contenido malicioso. Revisá el diagnóstico y los logs del servidor.' : 'Una solicitud devolvió un error. Revisá los detalles para determinar si requiere atención.'}</p>
         <table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;border-collapse:separate;background:#f8f6fa;border:1px solid #e9e3ee;border-radius:6px;">
           <tr>
             <td style="padding:15px 16px;vertical-align:top;">
@@ -714,7 +724,7 @@ const _notifySecurityEvent = async (eventData) => {
         <table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;border-collapse:collapse;">${userRows}</table>
 
         <h2 style="margin:30px 0 4px;color:#30223c;font-size:17px;">Contexto de investigación</h2>
-        <p style="margin:0 0 12px;color:#756c7d;font-size:12px;line-height:1.6;">Una coincidencia no confirma un ataque. ${informational ? 'Los valores detectados y las coincidencias' : 'El valor rechazado y la coincidencia'} se muestran en hexadecimal UTF-8. Otros enlaces se modifican con [:] y [.].</p>
+        <p style="margin:0 0 12px;color:#756c7d;font-size:12px;line-height:1.6;">${operational ? 'Incluye la función, el código técnico, la duración y el alcance de la consulta; no incluye los valores individuales de los filtros.' : `Una coincidencia no confirma un ataque. ${informational ? 'Los valores detectados y las coincidencias' : 'El valor rechazado y la coincidencia'} se muestran en hexadecimal UTF-8.`} Otros enlaces se modifican con [:] y [.].</p>
         <div style="padding:6px 16px 14px;background:#faf9fb;border:1px solid #e9e3ee;border-radius:6px;">${htmlContext}</div>
 
         <h2 style="margin:30px 0 4px;color:#30223c;font-size:17px;">Conexión y fecha</h2>
@@ -733,7 +743,7 @@ const _notifySecurityEvent = async (eventData) => {
 </html>`
       });
 
-      console.log('✅ Notificación de seguridad enviada por EMAIL');
+      console.log(`✅ Notificación ${operational ? 'operativa' : 'de seguridad'} enviada por EMAIL`);
     } catch (error) {
       console.error('❌ Error enviando email de alerta:', error.message);
     }
@@ -749,7 +759,7 @@ const _notifySecurityEvent = async (eventData) => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          text: `🚨 ALERTA DE SEGURIDAD [${eventData.severity}]`,
+          text: `${operational ? 'ALERTA OPERATIVA' : '🚨 ALERTA DE SEGURIDAD'} [${eventData.severity}]`,
           attachments: [{
             color: eventData.severity === '🔴 CRITICAL' ? 'danger' : eventData.severity === '🟠 HIGH' ? 'warning' : 'good',
             fields: [
@@ -786,7 +796,7 @@ const _notifySecurityEvent = async (eventData) => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           embeds: [{
-            title: `🚨 ALERTA DE SEGURIDAD [${eventData.severity}]`,
+            title: `${operational ? 'ALERTA OPERATIVA' : '🚨 ALERTA DE SEGURIDAD'} [${eventData.severity}]`,
             description: `**Tipo:** ${eventData.errorType}\n**Usuario:** ${eventData.user_email}\n**Ruta:** ${eventData.route}`,
             color: colorMap[eventData.severity] || 16711680,
             fields: [

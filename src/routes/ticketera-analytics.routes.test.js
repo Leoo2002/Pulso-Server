@@ -7,18 +7,21 @@ const originalDatabase = require.cache[databasePath];
 let result;
 let calls = [];
 let missingCases = [];
+let missingError = null;
 let missingFilters = [];
+let diagnostics;
 const missingQuery = {
   select: () => missingQuery,
   eq: (column, value) => { missingFilters.push({ column, value }); return missingQuery; },
   is: () => missingQuery,
   in: (column, values) => { missingFilters.push({ column, values }); return missingQuery; },
-  then: (resolve, reject) => Promise.resolve({ data: missingCases, error: null }).then(resolve, reject)
+  then: (resolve, reject) => Promise.resolve({ data: missingCases, error: missingError }).then(resolve, reject)
 };
 require.cache[databasePath] = {
   id: databasePath, filename: databasePath, loaded: true,
   exports: { supabase: { schema: () => ({ from: () => missingQuery }), rpc: async (name, params) => {
     calls.push({ name, params });
+    if (result instanceof Error) throw result;
     return result;
   } } }
 };
@@ -31,7 +34,8 @@ let base;
 before(async () => {
   const app = express();
   app.use(express.json());
-  app.use((req, _res, next) => {
+  app.use((req, res, next) => {
+    res.on('finish', () => { diagnostics = { type: res.locals.securityErrorType, context: res.locals.securityContext }; });
     if (req.headers['x-test-range']) req.user = { rango: req.headers['x-test-range'], email: 'user@example.com' };
     // Permission middleware has its own integration matrix; these tests focus on analytics.
     if (['0', '1', '2', '3', '4', '5'].includes(req.headers['x-test-range'])) {
@@ -156,6 +160,48 @@ test('database validation errors and malformed responses surface as failures', a
   assert.equal((await post({})).status, 502);
   result = { data: { items: 'invalid' }, error: null };
   assert.equal((await post({}, '2', true)).status, 502);
+});
+
+test('database timeouts return a useful 504 without exposing database internals', async () => {
+  result = { data: null, error: { code: '57014', message: 'canceling statement due to statement timeout',
+    details: 'internal query details' } };
+  for (const mode of ['summary', 'detail', 'export']) {
+    const response = await post({ servicio: 'DEGRA', desde: '2026-12-01', hasta: '2026-12-29',
+      lideres: ['Private leader'] }, '5', mode === 'detail', mode === 'export', 'DEGRA');
+    assert.equal(response.status, 504);
+    assert.deepEqual(await response.json(), {
+      error: 'La consulta demoró demasiado. Reducí el rango de fechas o reintentá.',
+      code: 'ANALYTICS_TIMEOUT'
+    });
+    assert.equal(diagnostics.type, 'database_timeout');
+    assert.equal(diagnostics.context.consulta.codigo, '57014');
+    assert.equal(diagnostics.context.consulta.desde, '2026-12-01');
+    assert.equal(diagnostics.context.consulta.hasta, '2026-12-29');
+    assert.equal(diagnostics.context.consulta.filtros_seleccionados.lideres, 1);
+    assert.ok(Number.isInteger(diagnostics.context.consulta.duracion_ms));
+    assert.doesNotMatch(JSON.stringify(diagnostics), /Private leader|internal query details/);
+  }
+  const teams = await fetch(`${base}/tickets/analytics/teams`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'x-test-range': '5', 'x-test-services': 'DEGRA' },
+    body: JSON.stringify({ servicio: 'DEGRA' })
+  });
+  assert.equal(teams.status, 504);
+});
+
+test('timeouts thrown by the client or by the missing-date query are also handled', async () => {
+  result = Object.assign(new Error('Internal timeout'), { code: '57014' });
+  assert.equal((await post({})).status, 504);
+  result = { data: { kpis: {}, distribuciones: {}, volumen: [],
+    calidad_datos: { sin_fecha_carga: 1 } }, error: null };
+  missingError = { code: '57014', message: 'Internal timeout' };
+  try {
+    const response = await post({});
+    assert.equal(response.status, 504);
+    assert.equal(diagnostics.context.consulta.etapa, 'diagnostico_fechas');
+    assert.equal(diagnostics.type, 'database_timeout');
+  } finally {
+    missingError = null;
+  }
 });
 
 test('missing dates include ticket identifiers and exclusion flags respecting applied filters', async () => {

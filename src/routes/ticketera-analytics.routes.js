@@ -1,4 +1,5 @@
 const express = require('express');
+const { performance } = require('node:perf_hooks');
 const { supabase } = require('../config/database');
 const { canUseTicketing } = require('../utils/ticket-access');
 const { requireTicketeraAccess, hasTicketeraAccess, normalizeTicketera } = require('../middlewares/ticketera-access');
@@ -61,12 +62,35 @@ function handler(mode = 'summary') {
       return res.status(403).json({ error: 'No tienes permisos para acceder a esta ticketera.' });
     }
     if (detail || teams) delete params.p_granularidad;
+    const rpc = { summary: 'obtener_analitica_ticketera_multi', detail: 'obtener_detalle_analitica_ticketera_multi',
+      export: 'exportar_analitica_ticketera_multi', teams: 'obtener_equipos_agentes_ticketera_multi' }[mode];
+    const started = performance.now();
+    const timeoutResponse = () => res.status(504).json({
+      error: 'La consulta demoró demasiado. Reducí el rango de fechas o reintentá.',
+      code: 'ANALYTICS_TIMEOUT'
+    });
+    const reportFailure = (error, etapa = 'rpc') => {
+      const duration = Math.round(performance.now() - started);
+      const timeout = error?.code === '57014';
+      res.locals.securityErrorType = timeout ? 'database_timeout'
+        : ['22023', '22007'].includes(error?.code) ? 'validation_error' : 'analytics_error';
+      res.locals.securityContext = {
+        ...res.locals.securityContext,
+        servicio: params.p_servicio,
+        consulta: {
+          funcion: rpc, etapa, codigo: typeof error?.code === 'string' ? error.code : 'UNKNOWN',
+          duracion_ms: duration, desde: params.p_desde || null, hasta: params.p_hasta || null,
+          granularidad: params.p_granularidad || null,
+          filtros_seleccionados: Object.fromEntries(arrays.map(key => [key, params[`p_${key}`]?.length || 0]))
+        }
+      };
+      console.error(`Error en ${rpc}:`, { servicio: params.p_servicio, duracion_ms: duration, error });
+      return timeout;
+    };
     try {
-      const rpc = { summary: 'obtener_analitica_ticketera_multi', detail: 'obtener_detalle_analitica_ticketera_multi',
-        export: 'exportar_analitica_ticketera_multi', teams: 'obtener_equipos_agentes_ticketera_multi' }[mode];
       const { data, error } = await supabase.rpc(rpc, params);
       if (error) {
-        console.error(`Error en ${rpc}:`, error);
+        if (reportFailure(error)) return timeoutResponse();
         return res.status(error.code === '22023' || error.code === '22007' ? 400 : 500)
           .json({ error: error.code === '22023' ? error.message : 'No se pudo consultar la analítica de Ticketera.' });
       }
@@ -85,7 +109,7 @@ function handler(mode = 'summary') {
       if (!data || typeof data !== 'object' || Array.isArray(data)
         || (exporting ? !validExport() : detail ? !Array.isArray(data.items)
           : teams ? !validTeams(data) : !validAnalytics(data))) {
-        console.error(`Respuesta inválida de ${rpc}.`);
+        reportFailure({ code: 'INVALID_ANALYTICS_RESPONSE', message: 'Respuesta de analítica con formato inesperado.' });
         return res.status(502).json({ error: 'La analítica devolvió un formato inesperado.' });
       }
       if (mode === 'summary' && data.calidad_datos?.sin_fecha_carga > 0) {
@@ -97,7 +121,8 @@ function handler(mode = 'summary') {
         }
         const { data: cases, error: casesError } = await query;
         if (casesError || !Array.isArray(cases)) {
-          console.error('Error al identificar los casos sin fecha de creación:', casesError);
+          if (reportFailure(casesError || { code: 'INVALID_MISSING_DATES_RESPONSE',
+            message: 'Respuesta de casos sin fecha con formato inesperado.' }, 'diagnostico_fechas')) return timeoutResponse();
           return res.status(500).json({ error: 'No se pudieron identificar los casos sin fecha de creación.' });
         }
         data.calidad_datos.casos_sin_fecha = cases.map((item) => ({
@@ -109,7 +134,7 @@ function handler(mode = 'summary') {
       }
       return res.json(data);
     } catch (error) {
-      console.error('Error inesperado en analítica de Ticketera:', error);
+      if (reportFailure(error)) return timeoutResponse();
       return res.status(500).json({ error: 'No se pudo consultar la analítica de Ticketera.' });
     }
   };

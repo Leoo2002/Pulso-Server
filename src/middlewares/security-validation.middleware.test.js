@@ -60,6 +60,14 @@ before(async () => {
   app.get('/notification/:kind', (req, res) => res.status(400).json({
     error: req.params.kind === 'xss' ? 'script detectado' : 'validación fallida'
   }));
+  app.get('/operational-timeout', (_req, res) => {
+    res.locals.securityErrorType = 'database_timeout';
+    res.locals.securityContext = { consulta: { funcion: 'obtener_analitica_ticketera_multi',
+      codigo: '57014', duracion_ms: 8000, desde: '2026-12-01', hasta: '2026-12-29',
+      filtros_seleccionados: { lideres: 0 } } };
+    res.status(504).json({ error: 'La consulta demoró demasiado. Reducí el rango de fechas o reintentá.',
+      code: 'ANALYTICS_TIMEOUT' });
+  });
   server = await new Promise((resolve) => {
     const listener = app.listen(0, '127.0.0.1', () => resolve(listener));
   });
@@ -382,6 +390,18 @@ test('security notifications are suppressed locally and emails include a copy in
     assert.match(emails[12].subject, /Revisión informativa/);
     assert.match(emails[10].html, /La actualización del ticket se realizó/);
     assert.doesNotMatch(emails[10].html, /El ticket fue creado/);
+    const timeout = await request('/operational-timeout');
+    assert.equal(timeout.status, 504);
+    assert.ok(timeout.messages.some(({ text }) => text.includes('EVENTO OPERATIVO DETECTADO')
+      && text.includes('DATABASE_TIMEOUT') && text.includes('MEDIUM')));
+    assert.equal(emails.length, 14);
+    assert.equal(emails[13].subject, 'PULSO | Alerta operativa [MEDIA] - DATABASE_TIMEOUT');
+    assert.match(emails[13].html, /Notificación operativa/);
+    assert.match(emails[13].html, /no una detección de contenido malicioso/);
+    assert.match(emails[13].html, /obtener_analitica_ticketera_multi/);
+    assert.match(emails[13].html, /57014/);
+    assert.match(emails[13].html, /8000/);
+    assert.doesNotMatch(emails[13].html, /valor rechazado|Notificación de seguridad/);
   } finally {
     nodemailer.createTransport = originalCreateTransport;
     for (const [key, value] of Object.entries(savedEnv)) {
